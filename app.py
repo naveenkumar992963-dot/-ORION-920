@@ -19,6 +19,11 @@ from orion920.phase2_integrity import (
     prepare_backtest_dataset,
 )
 
+from orion920.phase2_backtest import (
+    calculate_future_outcomes,
+    summarize_backtest_outcomes,
+)
+
 
 # ==================================================
 # ORION-920 AQRM
@@ -33,16 +38,15 @@ st.set_page_config(
 st.title("ORION-920 · AQRM")
 
 st.caption(
-    "Phase 2.3 — Historical Data Integrity & "
-    "Backtest Dataset Preparation | "
-    "Research Only | Manual Execution"
+    "Phase 2.3 — Historical Research, Data Integrity "
+    "& Backtesting | Research Only | Manual Execution"
 )
 
 init_db()
 
 st.warning(
-    "Research system only. Prediction models, live CE/PE "
-    "signals and automated order execution are not enabled."
+    "Research system only. This dashboard does not provide "
+    "validated predictions, live CE/PE signals or automated orders."
 )
 
 
@@ -689,8 +693,6 @@ try:
                 "These dates may be partial or truncated."
             )
 
-    # Gap diagnostics
-
     time_diffs = (
         valid_df.groupby(
             valid_df["timestamp"].dt.date
@@ -720,7 +722,7 @@ try:
     )
 
     st.caption(
-        "A date with no stored candles is not automatically "
+        "Dates with no stored candles are not automatically "
         "classified as missing because exchange holidays and "
         "non-trading dates are not verified against an exchange calendar."
     )
@@ -738,7 +740,7 @@ try:
 
     st.caption(
         "Complete sessions are separated from partial sessions. "
-        "Only complete sessions are prepared for future backtesting."
+        "Only complete sessions are selected for future backtesting."
     )
 
     integrity_result = prepare_backtest_dataset(
@@ -799,16 +801,6 @@ try:
             "are available for future backtesting."
         )
 
-        with st.expander(
-            "View Backtest Eligible Data"
-        ):
-
-            st.dataframe(
-                backtest_data.tail(100),
-                use_container_width=True,
-                hide_index=True
-            )
-
     else:
 
         st.warning(
@@ -828,10 +820,159 @@ try:
                 hide_index=True
             )
 
-    st.info(
-        "Phase 2.3 prepares and separates historical data. "
-        "It does not execute trades or claim predictive accuracy."
+
+    # ==================================================
+    # PHASE 2.3: HISTORICAL BACKTEST OUTCOMES
+    # ==================================================
+
+    st.divider()
+
+    st.header(
+        "Phase 2.3 · Historical Backtesting"
     )
+
+    st.caption(
+        "Measures actual future NIFTY price movement after "
+        "1M, 3M and 5M candles close. Uses complete sessions only."
+    )
+
+    if backtest_data.empty:
+
+        st.warning(
+            "Backtesting is unavailable because no complete "
+            "sessions are available."
+        )
+
+    else:
+
+        with st.spinner(
+            "Calculating historical future outcomes..."
+        ):
+
+            outcomes = calculate_future_outcomes(
+                backtest_data
+            )
+
+            outcome_summary = summarize_backtest_outcomes(
+                outcomes
+            )
+
+        if outcomes.empty or outcome_summary.empty:
+
+            st.warning(
+                "Not enough historical observations to calculate "
+                "backtest outcomes."
+            )
+
+        else:
+
+            st.success(
+                "Historical outcome calculations completed."
+            )
+
+            total_observations = len(outcomes)
+
+            available_observations = int(
+                (
+                    outcomes["outcome"] != "UNAVAILABLE"
+                ).sum()
+            )
+
+            unavailable_observations = (
+                total_observations - available_observations
+            )
+
+            b1, b2, b3 = st.columns(3)
+
+            b1.metric(
+                "Total Outcome Rows",
+                f"{total_observations:,}"
+            )
+
+            b2.metric(
+                "Available Outcomes",
+                f"{available_observations:,}"
+            )
+
+            b3.metric(
+                "Unavailable Outcomes",
+                f"{unavailable_observations:,}"
+            )
+
+            st.subheader(
+                "Timeframe and Horizon Summary"
+            )
+
+            display_summary = outcome_summary.rename(
+                columns={
+                    "timeframe_minutes": "Timeframe (min)",
+                    "horizon_minutes": "Future Horizon (min)",
+                    "observations": "Observations",
+                    "up_count": "UP Count",
+                    "down_count": "DOWN Count",
+                    "flat_count": "FLAT Count",
+                    "average_points": "Average Points",
+                    "median_points": "Median Points",
+                    "up_percentage": "UP %",
+                    "down_percentage": "DOWN %",
+                    "flat_percentage": "FLAT %"
+                }
+            )
+
+            st.dataframe(
+                display_summary.round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.subheader(
+                "Individual Timeframe Results"
+            )
+
+            selected_backtest_tf = st.selectbox(
+                "Select Backtest Timeframe",
+                [1, 3, 5],
+                format_func=lambda x: f"{x}-minute"
+            )
+
+            selected_outcomes = outcomes[
+                outcomes["timeframe_minutes"]
+                == selected_backtest_tf
+            ].copy()
+
+            if not selected_outcomes.empty:
+
+                st.dataframe(
+                    selected_outcomes[
+                        [
+                            "timestamp",
+                            "horizon_minutes",
+                            "close",
+                            "future_timestamp",
+                            "future_close",
+                            "future_points",
+                            "future_return",
+                            "outcome"
+                        ]
+                    ].tail(200),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+            st.caption(
+                "UP/DOWN/FLAT describes observed price movement only. "
+                "It is not a prediction signal, win rate or strategy accuracy."
+            )
+
+            with st.expander(
+                "View all historical outcome rows"
+            ):
+
+                st.dataframe(
+                    outcomes,
+                    use_container_width=True,
+                    hide_index=True
+                )
 
 
     # ==================================================
@@ -949,16 +1090,17 @@ try:
             timeframe
         )
 
-        
         view = add_features(
             resampled,
             interval_minutes=timeframe
         )
 
     if view.empty:
+
         st.warning(
             "Not enough complete candles for this timeframe."
         )
+
         st.stop()
 
     view = (
@@ -971,7 +1113,6 @@ try:
     st.caption(
         f"Selected timeframe: {timeframe}-minute"
     )
-    
 
     st.dataframe(
         view.tail(100),
@@ -1101,15 +1242,15 @@ try:
     st.write(
         "Phase 2.3 includes historical data integrity, "
         "complete and partial session separation, "
-        "backtest dataset preparation, OHLC validation, "
+        "future outcome measurement, OHLC validation, "
         "missing candle diagnostics, exact returns, "
-        "momentum, volatility and opening-range analysis."
+        "momentum and volatility analysis."
     )
 
     st.info(
-        "This is a historical research engine, not a validated "
-        "prediction system. No calibrated probabilities, live CE/PE "
-        "signals or automated execution are enabled."
+        "This is a historical research system, not a validated "
+        "prediction model. No calibrated probabilities, live "
+        "CE/PE signals or automated execution are enabled."
     )
 
 
