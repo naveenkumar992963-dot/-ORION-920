@@ -949,29 +949,29 @@ try:
             timeframe
         )
 
+        
         view = add_features(
             resampled,
             interval_minutes=timeframe
         )
 
     if view.empty:
-
         st.warning(
             "Not enough complete candles for this timeframe."
         )
-
         st.stop()
 
-     view = (
+    view = (
         view.sort_values("timestamp")
         .reset_index(drop=True)
-)
+    )
 
     latest = view.iloc[-1]
 
     st.caption(
         f"Selected timeframe: {timeframe}-minute"
     )
+    
 
     st.dataframe(
         view.tail(100),
