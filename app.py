@@ -1808,7 +1808,117 @@ try:
                         "guarantee of future performance."
                     )
 
-                    
+               
+                # ==========================================
+                # PHASE 2.9 · ROBUSTNESS & GENERALIZATION
+                # ==========================================
+
+                st.divider()
+                st.header(
+                    "Phase 2.9 · Robustness & Generalization"
+                )
+
+                with st.spinner(
+                    "Running robustness and generalization analysis..."
+                ):
+
+                    robustness_result = analyze_robustness(
+                        improvement_result
+                    )
+
+                st.subheader("Robustness Analysis Status")
+
+                st.write(
+                    robustness_result["status"]
+                )
+
+                st.subheader("Fold Performance")
+
+                fold_performance = (
+                    robustness_result["fold_performance"]
+                )
+
+                if fold_performance.empty:
+
+                    st.warning(
+                        "No fold performance data available."
+                    )
+
+                else:
+
+                    st.dataframe(
+                        fold_performance.round(4),
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                st.subheader("Temporal Generalization")
+
+                temporal_analysis = (
+                    robustness_result["temporal_analysis"]
+                )
+
+                if temporal_analysis.empty:
+
+                    st.warning(
+                        "Insufficient folds for temporal comparison."
+                    )
+
+                else:
+
+                    st.dataframe(
+                        temporal_analysis.round(4),
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                st.subheader("Class-wise Performance")
+
+                class_performance = (
+                    robustness_result["class_performance"]
+                )
+
+                if class_performance.empty:
+
+                    st.warning(
+                        "No class-wise performance data available."
+                    )
+
+                else:
+
+                    st.dataframe(
+                        class_performance.round(4),
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                st.subheader("Robustness Summary")
+
+                robustness_summary = (
+                    robustness_result["robustness_summary"]
+                )
+
+                if robustness_summary.empty:
+
+                    st.warning(
+                        "No robustness summary available."
+                    )
+
+                else:
+
+                    st.dataframe(
+                        robustness_summary.round(4),
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                st.warning(
+                    "Robustness analysis is historical research. "
+                    "It does not establish future accuracy, "
+                    "profitability, or live trading readiness."
+                )
+
+            
             st.info(
                 "Class weighting is an experiment. "
                 "Only out-of-sample comparisons can establish "
