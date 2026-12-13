@@ -1963,6 +1963,20 @@ try:
                         hide_index=True,
                     )
 
+                                warning_rows = audit_checks[
+                    audit_checks["check"]
+                    == "Suspicious feature names"
+                ]
+
+                if not warning_rows.empty:
+                    st.subheader("Suspicious Columns Details")
+                    st.code(
+                        str(
+                            warning_rows.iloc[0]["details"]
+                        )
+                    )
+
+                     
                 st.subheader("Audited Dataset")
 
                 audited_dataset = phase3_result["dataset"]
