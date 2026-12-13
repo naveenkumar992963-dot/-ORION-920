@@ -1923,6 +1923,71 @@ try:
                 )
 
             
+                # ==========================================
+                # PHASE 3.0 · DATA LEAKAGE AUDIT
+                # ==========================================
+
+                st.divider()
+                st.header("Phase 3.0 · Data Leakage Audit")
+
+                with st.spinner(
+                    "Running data integrity and leakage audit..."
+                ):
+
+                    phase3_result = run_phase3_audit(
+                        validation_feature_frames,
+                        validation_outcomes,
+                        improvement_result,
+                    )
+
+                st.subheader("Audit Status")
+                st.write(phase3_result["status"])
+
+                audit_summary = phase3_result["summary"]
+
+                if audit_summary:
+
+                    st.subheader("Audit Summary")
+
+                    st.json(audit_summary)
+
+                audit_checks = phase3_result["checks"]
+
+                if not audit_checks.empty:
+
+                    st.subheader("Individual Audit Checks")
+
+                    st.dataframe(
+                        audit_checks,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                st.subheader("Audited Dataset")
+
+                audited_dataset = phase3_result["dataset"]
+
+                if not audited_dataset.empty:
+
+                    st.write(
+                        f"Audited dataset rows: "
+                        f"{len(audited_dataset)}"
+                    )
+
+                    st.dataframe(
+                        audited_dataset.head(20),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                st.warning(
+                    "Structural audit checks do not prove "
+                    "complete absence of data leakage. "
+                    "Manual feature and target alignment review "
+                    "is still required."
+                )
+
+                 
             st.info(
                 "Class weighting is an experiment. "
                 "Only out-of-sample comparisons can establish "
