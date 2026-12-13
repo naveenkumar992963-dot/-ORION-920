@@ -1382,6 +1382,138 @@ try:
     )
 
 
+    # ==================================================
+    # PHASE 2.5: WALK-FORWARD VALIDATION
+    # ==================================================
+
+    st.divider()
+    st.header("Phase 2.5 · Walk-Forward Validation")
+
+    st.caption(
+        "Chronological out-of-sample model validation. "
+        "Research only; not a live trading signal."
+    )
+
+    if backtest_data.empty:
+
+        st.warning(
+            "Validation unavailable: no complete sessions."
+        )
+
+    else:
+
+        with st.spinner(
+            "Running chronological walk-forward validation..."
+        ):
+
+            validation_feature_frames = {}
+
+            validation_feature_frames[1] = add_features(
+                backtest_data,
+                interval_minutes=1
+            )
+
+            for validation_tf in [3, 5]:
+
+                validation_resampled = resample_candles(
+                    backtest_data,
+                    validation_tf
+                )
+
+                validation_feature_frames[validation_tf] = (
+                    add_features(
+                        validation_resampled,
+                        interval_minutes=validation_tf
+                    )
+                )
+
+            validation_outcomes = calculate_future_outcomes(
+                backtest_data
+            )
+
+            validation_result = run_walk_forward_validation(
+                validation_feature_frames,
+                validation_outcomes,
+                min_train_sessions=10,
+                test_sessions=3
+            )
+
+        st.subheader("Validation Status")
+        st.write(validation_result["status"])
+
+        validation_summary = validation_result["summary"]
+
+        if validation_summary.empty:
+
+            st.warning(
+                "Insufficient historical sessions or matched "
+                "observations for validation."
+            )
+
+        else:
+
+            st.success(
+                "Walk-forward validation completed."
+            )
+
+            st.subheader("Out-of-Sample Performance")
+
+            st.dataframe(
+                validation_summary.drop(
+                    columns=["confusion_matrix"],
+                    errors="ignore"
+                ).round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.subheader("Fold Details")
+
+            st.dataframe(
+                validation_result["fold_details"].drop(
+                    columns=["confusion_matrix"],
+                    errors="ignore"
+                ).round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.subheader("Confusion Matrices")
+
+            for _, row in validation_summary.iterrows():
+
+                st.write(
+                    f"{int(row['timeframe_minutes'])}-minute "
+                    f"Timeframe · "
+                    f"{int(row['horizon_minutes'])}-minute Horizon"
+                )
+
+                confusion = pd.DataFrame(
+                    row["confusion_matrix"],
+                    index=["Actual DOWN", "Actual FLAT", "Actual UP"],
+                    columns=["Pred DOWN", "Pred FLAT", "Pred UP"]
+                )
+
+                st.dataframe(
+                    confusion,
+                    use_container_width=True
+                )
+
+            st.subheader("Out-of-Sample Predictions")
+
+            st.dataframe(
+                validation_result["predictions"].round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+    st.info(
+        "Walk-forward results are historical out-of-sample "
+        "research metrics. They are not guaranteed future accuracy, "
+        "calibrated probabilities, or trading recommendations."
+    )
+
+
 except Exception as e:
 
     st.error(
