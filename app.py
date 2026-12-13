@@ -1951,30 +1951,32 @@ try:
 
                     st.json(audit_summary)
 
-                audit_checks = phase3_result["checks"]
+                        audit_checks = phase3_result["checks"]
 
-                if not audit_checks.empty:
+        warning_rows = pd.DataFrame()
 
-                    st.subheader("Individual Audit Checks")
+        if not audit_checks.empty:
 
-                    st.dataframe(
-                        audit_checks,
-                        use_container_width=True,
-                        hide_index=True,
-                    )
+            st.subheader("Individual Audit Checks")
 
-                                warning_rows = audit_checks[
-                    audit_checks["check"]
-                    == "Suspicious feature names"
-                ]
+            st.dataframe(
+                audit_checks,
+                use_container_width=True,
+                hide_index=True,
+            )
 
-                if not warning_rows.empty:
-                    st.subheader("Suspicious Columns Details")
-                    st.code(
-                        str(
-                            warning_rows.iloc[0]["details"]
-                        )
-                    )
+            warning_rows = audit_checks[
+                audit_checks["check"]
+                == "Suspicious feature names"
+            ]
+
+        if not warning_rows.empty:
+
+            st.subheader("Suspicious Columns Details")
+
+            st.code(
+                str(warning_rows.iloc[0]["details"])
+            )
 
                      
                 st.subheader("Audited Dataset")
