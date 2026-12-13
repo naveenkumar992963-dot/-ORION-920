@@ -1511,6 +1511,56 @@ try:
                 hide_index=True
             )
 
+            
+                        # ==========================================
+            # PHASE 2.5 · MODEL DIAGNOSTICS
+            # ==========================================
+
+            diagnostics = run_model_diagnostics(
+                validation_result["predictions"],
+                validation_result["fold_details"]
+            )
+
+            st.divider()
+            st.subheader("Model Diagnostics")
+
+            st.write(diagnostics["status"])
+
+            st.markdown("### Overall Diagnostic Metrics")
+
+            st.dataframe(
+                diagnostics["overall"].round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.markdown("### Class-wise Performance")
+
+            st.dataframe(
+                diagnostics["class_metrics"].round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.markdown("### Prediction Bias")
+
+            st.dataframe(
+                diagnostics["prediction_bias"].round(2),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.markdown("### Fold Performance Audit")
+
+            if not diagnostics["fold_audit"].empty:
+                st.dataframe(
+                    diagnostics["fold_audit"].drop(
+                        columns=["confusion_matrix"],
+                        errors="ignore"
+                    ).round(4),
+                    use_container_width=True,
+                    hide_index=True
+                )
     st.info(
         "Walk-forward results are historical out-of-sample "
         "research metrics. They are not guaranteed future accuracy, "
