@@ -629,7 +629,7 @@ try:
         view = features_1m.copy()
     else:
         resampled = resample_candles(valid_df, timeframe)
-        view = add_features(resampled)
+        view = add_features(resampled, interval_minutes=timeframe)
 
     if view.empty:
         st.warning("Not enough complete candles for this timeframe.")
