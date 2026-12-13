@@ -50,6 +50,10 @@ from orion920.phase2_robustness import (
     analyze_robustness,
 )
 
+from orion920.phase3_audit import (
+    run_phase3_audit,
+)
+
 
 # ==================================================
 # ORION-920 AQRM
