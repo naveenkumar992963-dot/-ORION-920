@@ -3,108 +3,186 @@ import numpy as np
 import pandas as pd
 
 
-def add_features(candles):
-    x = candles.copy()
-    x["timestamp"] = pd.to_datetime(x["timestamp"])
-    x = x.sort_values("timestamp").reset_index(drop=True)
+def _prepare(df):
+    """Normalize and sort OHLCV candle data."""
+    data = df.copy()
 
-    x["return_1m"] = x["close"].pct_change()
-    x["return_3m"] = x["close"].pct_change(3)
-    x["return_5m"] = x["close"].pct_change(5)
+    required = ["timestamp", "open", "high", "low", "close"]
+    missing = [c for c in required if c not in data.columns]
 
-    x["range"] = x["high"] - x["low"]
-    x["body"] = x["close"] - x["open"]
+    if missing:
+        raise ValueError(
+            "Missing required candle columns: " + ", ".join(missing)
+        )
 
-    x["close_location"] = np.where(
-        x["range"] > 0,
-        (x["close"] - x["low"]) / x["range"],
-        np.nan
+    data["timestamp"] = pd.to_datetime(
+        data["timestamp"], errors="coerce"
     )
 
-    x["realized_vol_5"] = (
-        x["return_1m"].rolling(5).std()
-    )
-    x["realized_vol_15"] = (
-        x["return_1m"].rolling(15).std()
-    )
+    for col in ["open", "high", "low", "close", "volume"]:
+        if col in data.columns:
+            data[col] = pd.to_numeric(data[col], errors="coerce")
 
-    x["volume_z20"] = (
-        (x["volume"] - x["volume"].rolling(20).mean())
-        / x["volume"].rolling(20).std().replace(0, np.nan)
-    )
+    if "volume" not in data.columns:
+        data["volume"] = 0.0
 
-    typical = (x["high"] + x["low"] + x["close"]) / 3
-    session = x["timestamp"].dt.date
-
-    pv = typical * x["volume"].fillna(0)
-    cumulative_pv = pv.groupby(session).cumsum()
-    cumulative_volume = (
-        x["volume"].fillna(0).groupby(session).cumsum()
+    data = data.dropna(
+        subset=["timestamp", "open", "high", "low", "close"]
     )
 
-    x["vwap_session"] = (
+    data = data.sort_values("timestamp")
+    data = data.drop_duplicates(
+        subset=["timestamp"], keep="last"
+    )
+
+    return data.reset_index(drop=True)
+
+
+def add_features(df):
+    """Add descriptive technical and statistical features."""
+    data = _prepare(df)
+
+    close = data["close"]
+    volume = data["volume"].fillna(0)
+
+    # Returns
+    data["return_1m"] = close.pct_change(1)
+    data["return_3m"] = close.pct_change(3)
+    data["return_5m"] = close.pct_change(5)
+
+    # Momentum
+    data["momentum_5"] = close - close.shift(5)
+    data["momentum_15"] = close - close.shift(15)
+
+    # Moving averages
+    data["sma_5"] = close.rolling(5, min_periods=5).mean()
+    data["sma_15"] = close.rolling(15, min_periods=15).mean()
+    data["sma_30"] = close.rolling(30, min_periods=30).mean()
+
+    # Volatility
+    log_return = np.log(close / close.shift(1))
+
+    data["realized_vol_5"] = (
+        log_return.rolling(5, min_periods=5).std()
+        * np.sqrt(5)
+    )
+
+    data["realized_vol_15"] = (
+        log_return.rolling(15, min_periods=15).std()
+        * np.sqrt(15)
+    )
+
+    # Volume z-score
+    vol_mean = volume.rolling(20, min_periods=10).mean()
+    vol_std = volume.rolling(20, min_periods=10).std()
+
+    data["volume_z20"] = (
+        (volume - vol_mean) / vol_std.replace(0, np.nan)
+    )
+
+    # Session VWAP
+    typical_price = (
+        data["high"] + data["low"] + data["close"]
+    ) / 3
+
+    if data["timestamp"].dt.tz is not None:
+        session_date = (
+            data["timestamp"]
+            .dt.tz_convert("Asia/Kolkata")
+            .dt.date
+        )
+    else:
+        session_date = data["timestamp"].dt.date
+
+    price_volume = typical_price * volume
+
+    cumulative_pv = price_volume.groupby(session_date).cumsum()
+    cumulative_volume = volume.groupby(session_date).cumsum()
+
+    data["vwap_session"] = (
         cumulative_pv / cumulative_volume.replace(0, np.nan)
     )
-    x["vwap_deviation"] = (
-        x["close"] - x["vwap_session"]
-    ) / x["vwap_session"]
 
-    return x
+    data["vwap_deviation"] = (
+        close / data["vwap_session"] - 1
+    )
+
+    return data
 
 
-def resample_candles(candles, minutes):
-    x = candles.copy()
-    x["timestamp"] = pd.to_datetime(x["timestamp"])
+def resample_candles(df, minutes=3):
+    """Convert 1-minute candles into 3 or 5-minute candles."""
+    if minutes not in (1, 3, 5):
+        raise ValueError("Supported timeframes are 1, 3 and 5 minutes.")
 
-    x = x.set_index("timestamp").sort_index()
+    data = _prepare(df)
 
-    result = x.resample(
-        f"{minutes}min",
-        origin="start_day",
-        offset="15min"
-    ).agg({
+    if minutes == 1:
+        return data
+
+    data = data.set_index("timestamp")
+
+    aggregation = {
         "open": "first",
         "high": "max",
         "low": "min",
         "close": "last",
-        "volume": "sum"
-    }).dropna(subset=["open", "high", "low", "close"])
+        "volume": "sum",
+    }
+
+    result = (
+        data.resample(
+            f"{minutes}min",
+            origin="start_day",
+            offset="15min",
+            label="left",
+            closed="left"
+        )
+        .agg(aggregation)
+    )
+
+    result = result.dropna(subset=["open", "high", "low", "close"])
 
     return result.reset_index()
 
 
-def opening_snapshot(day):
-    x = day.copy()
-    x["timestamp"] = pd.to_datetime(x["timestamp"])
+def opening_snapshot(day_data):
+    """Summarize the 9:15 to 9:19 opening window."""
+    data = _prepare(day_data)
 
-    if x["timestamp"].dt.tz is None:
-        raise ValueError("Timezone-aware timestamps required")
+    if data.empty:
+        return {"status": "No opening data available"}
 
-    local = x["timestamp"].dt.tz_convert("Asia/Kolkata")
+    if data["timestamp"].dt.tz is not None:
+        local_time = data["timestamp"].dt.tz_convert("Asia/Kolkata")
+    else:
+        local_time = data["timestamp"]
 
-    x = x.assign(_local=local)
-    x = x[
-        (x["_local"].dt.hour == 9)
-        & (x["_local"].dt.minute.between(15, 19))
-    ].sort_values("_local")
+    opening = data[
+        (local_time.dt.hour == 9)
+        & (local_time.dt.minute >= 15)
+        & (local_time.dt.minute <= 19)
+    ].copy()
 
-    if len(x) != 5:
-        raise ValueError(
-            f"Expected 5 opening candles, found {len(x)}"
-        )
+    if opening.empty:
+        return {"status": "9:15–9:19 data unavailable"}
 
-    opening = float(x.iloc[0]["open"])
-    high = float(x["high"].max())
-    low = float(x["low"].min())
-    close = float(x.iloc[-1]["close"])
+    first = opening.iloc[0]
+    last = opening.iloc[-1]
 
     return {
-        "open": opening,
-        "high": high,
-        "low": low,
-        "close": close,
-        "range": high - low,
-        "momentum": close - opening,
-        "volume": float(x["volume"].fillna(0).sum())
+        "status": "Available",
+        "candles": int(len(opening)),
+        "open": round(float(first["open"]), 2),
+        "high": round(float(opening["high"].max()), 2),
+        "low": round(float(opening["low"].min()), 2),
+        "last_close": round(float(last["close"]), 2),
+        "opening_range": round(
+            float(opening["high"].max() - opening["low"].min()), 2
+        ),
+        "net_change": round(
+            float(last["close"] - first["open"]), 2
+        ),
+        "volume": float(opening["volume"].sum()),
     }
-  
+    
