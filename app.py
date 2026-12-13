@@ -30,6 +30,10 @@ from orion920.phase2_signal_research import (
     research_status,
 )
 
+from orion920.phase2_validation import (
+    run_walk_forward_validation,
+)
+
 
 # ==================================================
 # ORION-920 AQRM
