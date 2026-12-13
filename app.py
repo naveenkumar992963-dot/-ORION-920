@@ -250,7 +250,7 @@ try:
     session_mask = (
         weekday_mask
         & (minute_of_day >= 9 * 60 + 15)
-        & (minute_of_day <= 15 * 60 + 30)
+        & (minute_of_day < 15 * 60 + 30)
     )
 
     valid_df = df.loc[session_mask].copy()
