@@ -232,6 +232,7 @@ try:
 
     st.metric("Duplicate timestamps removed", duplicate_count)
 
+    
     # --------------------------------------------------
     # MARKET SESSION VALIDATION
     # --------------------------------------------------
@@ -246,7 +247,18 @@ try:
 
     weekday_mask = df["timestamp"].dt.weekday < 5
 
-    # Regular NSE session: 09:15 to 15:30 IST.
+    weekend_mask = ~weekday_mask
+
+    premarket_mask = (
+        weekday_mask
+        & (minute_of_day < 9 * 60 + 15)
+    )
+
+    postmarket_mask = (
+        weekday_mask
+        & (minute_of_day >= 15 * 60 + 30)
+    )
+
     session_mask = (
         weekday_mask
         & (minute_of_day >= 9 * 60 + 15)
@@ -256,33 +268,89 @@ try:
     valid_df = df.loc[session_mask].copy()
     excluded_df = df.loc[~session_mask].copy()
 
-    a, b, c = st.columns(3)
+    excluded_df["exclusion_reason"] = np.select(
+        [
+            weekend_mask.loc[excluded_df.index],
+            premarket_mask.loc[excluded_df.index],
+            postmarket_mask.loc[excluded_df.index]
+        ],
+        [
+            "Weekend",
+            "Pre-market",
+            "Post-market"
+        ],
+        default="Other invalid timestamp"
+    )
 
-    a.metric("Total Valid OHLC Rows", f"{len(df):,}")
-    b.metric("Market-session Rows", f"{len(valid_df):,}")
-    c.metric("Outside-session Rows", f"{len(excluded_df):,}")
+    weekend_count = int(weekend_mask.sum())
+    premarket_count = int(premarket_mask.sum())
+    postmarket_count = int(postmarket_mask.sum())
+    other_count = int(
+        len(df) - len(valid_df)
+        - weekend_count
+        - premarket_count
+        - postmarket_count
+    )
 
-    if not excluded_df.empty:
+    st.subheader("Candle Classification")
+
+    a, b = st.columns(2)
+    c, d = st.columns(2)
+
+    a.metric("Valid Market Candles", f"{len(valid_df):,}")
+    b.metric("Weekend Candles", f"{weekend_count:,}")
+    c.metric("Pre-market Candles", f"{premarket_count:,}")
+    d.metric("Post-market Candles", f"{postmarket_count:,}")
+
+    st.metric("Other Invalid Timestamps", f"{other_count:,}")
+
+    if len(excluded_df) > 0:
 
         st.warning(
-            "Some candles are outside regular NSE market hours "
-            "or fall on weekends. They are excluded from research."
+            f"{len(excluded_df)} candles are excluded "
+            "from research calculations."
         )
 
-        with st.expander("View excluded candles"):
+        with st.expander("Excluded Candle Breakdown"):
+
+            reason_summary = (
+                excluded_df["exclusion_reason"]
+                .value_counts()
+                .rename_axis("Reason")
+                .reset_index(name="Count")
+            )
+
+            st.dataframe(
+                reason_summary,
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.subheader("Excluded Candle Details")
+
             st.dataframe(
                 excluded_df[
-                    ["timestamp", "open", "high", "low", "close"]
-                ].tail(100),
+                    [
+                        "timestamp",
+                        "open",
+                        "high",
+                        "low",
+                        "close",
+                        "exclusion_reason"
+                    ]
+                ].tail(200),
                 use_container_width=True,
                 hide_index=True
             )
 
     if valid_df.empty:
-        st.error("No candles found inside regular NSE market hours.")
+        st.error(
+            "No candles found inside regular NSE market hours."
+        )
         st.stop()
 
     valid_df = valid_df.reset_index(drop=True)
+    
 
     # --------------------------------------------------
     # CANDLE DATA SUMMARY
