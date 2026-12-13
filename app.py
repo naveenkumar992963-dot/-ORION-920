@@ -965,7 +965,7 @@ try:
      view = (
         view.sort_values("timestamp")
         .reset_index(drop=True)
-    )
+)
 
     latest = view.iloc[-1]
 
