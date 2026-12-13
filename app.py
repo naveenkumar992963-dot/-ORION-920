@@ -24,6 +24,12 @@ from orion920.phase2_backtest import (
     summarize_backtest_outcomes,
 )
 
+from orion920.phase2_signal_research import (
+    analyze_signal_features,
+    feature_research_summary,
+    research_status,
+)
+
 
 # ==================================================
 # ORION-920 AQRM
