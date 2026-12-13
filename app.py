@@ -1086,15 +1086,123 @@ else:
         ]
 
         st.dataframe(
-            filtered_research.round(4),
-            use_container_width=True,
-            hide_index=True
+
+    # ==================================================
+    # PHASE 2.4: SIGNAL FEATURE RESEARCH
+    # ==================================================
+
+    st.divider()
+    st.header("Phase 2.4 · Signal Feature Research")
+
+    st.caption(
+        "Historical analysis of indicator conditions "
+        "against future NIFTY price movements. Research only."
+    )
+
+    if backtest_data.empty:
+
+        st.warning(
+            "Feature research unavailable: no complete sessions."
         )
 
-        st.caption(
-            "These are historical descriptive percentages, "
-            "not calibrated probabilities or live trading signals."
-        )
+    else:
+
+        with st.spinner("Analyzing historical feature conditions..."):
+
+            research_feature_frames = {}
+
+            research_feature_frames[1] = add_features(
+                backtest_data,
+                interval_minutes=1
+            )
+
+            for research_tf in [3, 5]:
+
+                research_resampled = resample_candles(
+                    backtest_data,
+                    research_tf
+                )
+
+                research_feature_frames[research_tf] = add_features(
+                    research_resampled,
+                    interval_minutes=research_tf
+                )
+
+            research_outcomes = calculate_future_outcomes(
+                backtest_data
+            )
+
+            signal_results = analyze_signal_features(
+                research_feature_frames,
+                research_outcomes
+            )
+
+            signal_summary = feature_research_summary(
+                signal_results
+            )
+
+            phase_status = research_status()
+
+        st.subheader("Research Module Status")
+        st.json(phase_status)
+
+        if signal_results.empty:
+
+            st.warning(
+                "Not enough matched feature observations."
+            )
+
+        else:
+
+            st.success(
+                "Historical feature research completed."
+            )
+
+            st.metric(
+                "Feature Research Rows",
+                f"{len(signal_results):,}"
+            )
+
+            st.subheader("Feature Research Summary")
+
+            st.dataframe(
+                signal_summary.round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.subheader("Detailed Feature Conditions")
+
+            selected_research_tf = st.selectbox(
+                "Research timeframe",
+                [1, 3, 5],
+                format_func=lambda x: f"{x}-minute",
+                key="phase24_timeframe"
+            )
+
+            selected_research_horizon = st.selectbox(
+                "Future horizon",
+                [5, 10, 15],
+                format_func=lambda x: f"{x}-minute",
+                key="phase24_horizon"
+            )
+
+            filtered_research = signal_results[
+                (signal_results["timeframe_minutes"] == selected_research_tf)
+                & (signal_results["horizon_minutes"] == selected_research_horizon)
+            ]
+
+            st.dataframe(
+                filtered_research.round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.caption(
+                "These are historical descriptive percentages, "
+                "not calibrated probabilities or live trading signals."
+            )
+            
         
 
     # ==================================================
