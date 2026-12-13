@@ -8,15 +8,22 @@ from orion920.storage import init_db, load_candles
 from orion920.upstox_history import download_history
 from orion920.config import NIFTY_INSTRUMENT_KEY
 from orion920.data_quality import validate_candles
+
 from orion920.phase2_research import (
     add_features,
     resample_candles,
     opening_snapshot,
 )
 
-# --------------------------------------------------
-# PAGE CONFIGURATION
-# --------------------------------------------------
+from orion920.phase2_integrity import (
+    prepare_backtest_dataset,
+)
+
+
+# ==================================================
+# ORION-920 AQRM
+# PHASE 2.3
+# ==================================================
 
 st.set_page_config(
     page_title="ORION-920 AQRM",
@@ -24,8 +31,10 @@ st.set_page_config(
 )
 
 st.title("ORION-920 · AQRM")
+
 st.caption(
-    "Phase 2.2 — Historical Data & Missing Candle Validation | "
+    "Phase 2.3 — Historical Data Integrity & "
+    "Backtest Dataset Preparation | "
     "Research Only | Manual Execution"
 )
 
@@ -36,9 +45,10 @@ st.warning(
     "signals and automated order execution are not enabled."
 )
 
-# --------------------------------------------------
+
+# ==================================================
 # HELPERS
-# --------------------------------------------------
+# ==================================================
 
 def show_percent(value):
     if value is None or pd.isna(value):
@@ -53,6 +63,7 @@ def show_number(value, decimals=2):
 
 
 def get_exact_return(data, minutes):
+
     result = {
         "return": np.nan,
         "start_time": None,
@@ -67,6 +78,7 @@ def get_exact_return(data, minutes):
         return result
 
     latest = data.iloc[-1]
+
     end_time = latest["timestamp"]
     start_time = end_time - pd.Timedelta(minutes=minutes)
 
@@ -78,7 +90,9 @@ def get_exact_return(data, minutes):
         result["status"] = "Different trading dates"
         return result
 
-    matches = data[data["timestamp"] == start_time]
+    matches = data[
+        data["timestamp"] == start_time
+    ]
 
     if matches.empty:
         result["status"] = "Exact earlier candle unavailable"
@@ -101,19 +115,12 @@ def get_exact_return(data, minutes):
 
 
 def build_session_diagnostics(data):
-    """
-    NSE regular session:
-    09:15 through 15:29 inclusive = 375 one-minute timestamps.
-
-    Missing timestamps are checked only on dates with at least
-    one stored candle. Dates with no stored rows are not assumed
-    to be trading days because exchange holidays are not loaded here.
-    """
 
     expected_times = []
 
     for hour in range(9, 16):
         for minute in range(60):
+
             current = hour * 60 + minute
 
             if 9 * 60 + 15 <= current <= 15 * 60 + 29:
@@ -124,9 +131,12 @@ def build_session_diagnostics(data):
     daily_rows = []
     missing_rows = []
 
-    dates = sorted(data["timestamp"].dt.date.unique())
+    dates = sorted(
+        data["timestamp"].dt.date.unique()
+    )
 
     for trading_date in dates:
+
         day = data[
             data["timestamp"].dt.date == trading_date
         ].copy()
@@ -136,15 +146,21 @@ def build_session_diagnostics(data):
         )
 
         missing = [
-            value for value in expected_times
+            value
+            for value in expected_times
             if value not in observed
         ]
 
         first_time = day["timestamp"].min()
         last_time = day["timestamp"].max()
 
-        starts_at_open = first_time.strftime("%H:%M") == "09:15"
-        reaches_close = last_time.strftime("%H:%M") == "15:29"
+        starts_at_open = (
+            first_time.strftime("%H:%M") == "09:15"
+        )
+
+        reaches_close = (
+            last_time.strftime("%H:%M") == "15:29"
+        )
 
         if starts_at_open and reaches_close:
             boundary_status = "Full session boundaries present"
@@ -159,10 +175,13 @@ def build_session_diagnostics(data):
             "First Candle": first_time.strftime("%H:%M"),
             "Last Candle": last_time.strftime("%H:%M"),
             "Boundary Status": boundary_status,
-            "Coverage %": round(len(observed) / 375 * 100, 2)
+            "Coverage %": round(
+                len(observed) / 375 * 100, 2
+            )
         })
 
         for missing_time in missing:
+
             missing_rows.append({
                 "Date": str(trading_date),
                 "Missing Timestamp": (
@@ -176,11 +195,12 @@ def build_session_diagnostics(data):
     )
 
 
-# --------------------------------------------------
+# ==================================================
 # SIDEBAR: HISTORICAL DATA IMPORT
-# --------------------------------------------------
+# ==================================================
 
 with st.sidebar:
+
     st.subheader("Historical Import · Upstox V3")
 
     start = st.date_input(
@@ -197,47 +217,67 @@ with st.sidebar:
         "Download NIFTY 1-minute history",
         type="primary"
     ):
+
         if start > end:
+
             st.error("From date cannot be after To date.")
+
         else:
+
             try:
-                with st.spinner("Downloading historical candles..."):
+
+                with st.spinner(
+                    "Downloading historical candles..."
+                ):
+
                     n = download_history(start, end, 1)
 
-                st.success(f"Saved/updated {n} candles")
+                st.success(
+                    f"Saved/updated {n} candles"
+                )
+
                 st.rerun()
 
             except Exception as e:
-                st.error(f"{type(e).__name__}: {e}")
+
+                st.error(
+                    f"{type(e).__name__}: {e}"
+                )
 
 
-# --------------------------------------------------
+# ==================================================
 # INSTRUMENT CONFIGURATION
-# --------------------------------------------------
+# ==================================================
 
 st.subheader("Instrument Configuration")
-st.code(NIFTY_INSTRUMENT_KEY or "Not configured")
+
+st.code(
+    NIFTY_INSTRUMENT_KEY or "Not configured"
+)
 
 
-# --------------------------------------------------
+# ==================================================
 # LOAD DATA
-# --------------------------------------------------
+# ==================================================
 
 df = load_candles(10000)
 
 if df.empty:
+
     st.info(
         "Database is empty. Configure Upstox credentials "
         "and import historical data."
     )
+
     st.stop()
 
 
-# --------------------------------------------------
+# ==================================================
 # DATA PREPARATION AND VALIDATION
-# --------------------------------------------------
+# ==================================================
 
 try:
+
     df = df.copy()
 
     raw_rows = len(df)
@@ -248,27 +288,44 @@ try:
     )
 
     if df["timestamp"].dt.tz is None:
+
         df["timestamp"] = df["timestamp"].dt.tz_localize(
             "Asia/Kolkata"
         )
+
     else:
+
         df["timestamp"] = df["timestamp"].dt.tz_convert(
             "Asia/Kolkata"
         )
 
-    for col in ["open", "high", "low", "close", "volume"]:
+    for col in [
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume"
+    ]:
+
         if col in df.columns:
+
             df[col] = pd.to_numeric(
                 df[col],
                 errors="coerce"
             )
 
-    invalid_timestamp_count = int(df["timestamp"].isna().sum())
+    invalid_timestamp_count = int(
+        df["timestamp"].isna().sum()
+    )
 
-    df = df.dropna(subset=["timestamp"]).copy()
+    df = df.dropna(
+        subset=["timestamp"]
+    ).copy()
 
     duplicate_count = int(
-        df.duplicated(subset=["timestamp"]).sum()
+        df.duplicated(
+            subset=["timestamp"]
+        ).sum()
     )
 
     df = df.drop_duplicates(
@@ -276,7 +333,12 @@ try:
         keep="last"
     ).copy()
 
-    required = ["open", "high", "low", "close"]
+    required = [
+        "open",
+        "high",
+        "low",
+        "close"
+    ]
 
     missing_price_values = int(
         df[required].isna().any(axis=1).sum()
@@ -307,32 +369,58 @@ try:
         & structure_mask.to_numpy()
     )
 
-    invalid_ohlc_count = int((~valid_ohlc_mask).sum())
+    invalid_ohlc_count = int(
+        (~valid_ohlc_mask).sum()
+    )
 
-    # Run the project's existing quality checks on normalized data.
     quality_issues = validate_candles(df)
 
-    df = df.loc[valid_ohlc_mask].copy()
+    df = df.loc[
+        valid_ohlc_mask
+    ].copy()
 
-    df = df.sort_values("timestamp").reset_index(drop=True)
+    df = df.sort_values(
+        "timestamp"
+    ).reset_index(drop=True)
 
     if df.empty:
-        st.error("No valid OHLC candles available.")
+
+        st.error(
+            "No valid OHLC candles available."
+        )
+
         st.stop()
 
     st.divider()
     st.header("Data Quality")
 
     if quality_issues:
+
         for issue in quality_issues:
             st.warning(str(issue))
+
     else:
-        st.success("Basic OHLC data-quality checks passed.")
+
+        st.success(
+            "Basic OHLC data-quality checks passed."
+        )
 
     q1, q2, q3 = st.columns(3)
-    q1.metric("Raw Database Rows", f"{raw_rows:,}")
-    q2.metric("Duplicate Timestamps Removed", f"{duplicate_count:,}")
-    q3.metric("Invalid OHLC Rows Excluded", f"{invalid_ohlc_count:,}")
+
+    q1.metric(
+        "Raw Database Rows",
+        f"{raw_rows:,}"
+    )
+
+    q2.metric(
+        "Duplicate Timestamps Removed",
+        f"{duplicate_count:,}"
+    )
+
+    q3.metric(
+        "Invalid OHLC Rows Excluded",
+        f"{invalid_ohlc_count:,}"
+    )
 
     st.metric(
         "Invalid Timestamp Rows Excluded",
@@ -344,9 +432,10 @@ try:
         f"{missing_price_values:,}"
     )
 
-    # --------------------------------------------------
+
+    # ==================================================
     # MARKET SESSION CLASSIFICATION
-    # --------------------------------------------------
+    # ==================================================
 
     st.divider()
     st.header("Market Session Validation")
@@ -356,7 +445,10 @@ try:
         + df["timestamp"].dt.minute
     )
 
-    weekday_mask = df["timestamp"].dt.weekday < 5
+    weekday_mask = (
+        df["timestamp"].dt.weekday < 5
+    )
+
     weekend_mask = ~weekday_mask
 
     premarket_mask = (
@@ -375,8 +467,13 @@ try:
         & (minute_of_day < 15 * 60 + 30)
     )
 
-    valid_df = df.loc[session_mask].copy()
-    excluded_df = df.loc[~session_mask].copy()
+    valid_df = df.loc[
+        session_mask
+    ].copy()
+
+    excluded_df = df.loc[
+        ~session_mask
+    ].copy()
 
     excluded_df["exclusion_reason"] = np.select(
         [
@@ -397,7 +494,8 @@ try:
     postmarket_count = int(postmarket_mask.sum())
 
     other_count = (
-        len(df) - len(valid_df)
+        len(df)
+        - len(valid_df)
         - weekend_count
         - premarket_count
         - postmarket_count
@@ -406,20 +504,44 @@ try:
     a, b = st.columns(2)
     c, d = st.columns(2)
 
-    a.metric("Valid Market Candles", f"{len(valid_df):,}")
-    b.metric("Weekend Candles", f"{weekend_count:,}")
-    c.metric("Pre-market Candles", f"{premarket_count:,}")
-    d.metric("Post-market Candles", f"{postmarket_count:,}")
+    a.metric(
+        "Valid Market Candles",
+        f"{len(valid_df):,}"
+    )
 
-    st.metric("Other Invalid Timestamps", f"{other_count:,}")
+    b.metric(
+        "Weekend Candles",
+        f"{weekend_count:,}"
+    )
+
+    c.metric(
+        "Pre-market Candles",
+        f"{premarket_count:,}"
+    )
+
+    d.metric(
+        "Post-market Candles",
+        f"{postmarket_count:,}"
+    )
+
+    st.metric(
+        "Other Invalid Timestamps",
+        f"{other_count:,}"
+    )
 
     if not excluded_df.empty:
+
         with st.expander("View excluded candles"):
+
             st.dataframe(
                 excluded_df[
                     [
-                        "timestamp", "open", "high",
-                        "low", "close", "exclusion_reason"
+                        "timestamp",
+                        "open",
+                        "high",
+                        "low",
+                        "close",
+                        "exclusion_reason"
                     ]
                 ].tail(200),
                 use_container_width=True,
@@ -427,38 +549,63 @@ try:
             )
 
     if valid_df.empty:
-        st.error("No candles found inside regular NSE market hours.")
+
+        st.error(
+            "No candles found inside regular NSE market hours."
+        )
+
         st.stop()
 
     valid_df = valid_df.reset_index(drop=True)
 
-    # --------------------------------------------------
+
+    # ==================================================
     # HISTORICAL DATA SUMMARY
-    # --------------------------------------------------
+    # ==================================================
 
     st.divider()
     st.subheader("Historical Data Summary")
 
     h1, h2, h3 = st.columns(3)
 
-    h1.metric("Research Rows", f"{len(valid_df):,}")
-    h2.metric("First Valid Candle", str(valid_df["timestamp"].iloc[0]))
-    h3.metric("Latest Valid Candle", str(valid_df["timestamp"].iloc[-1]))
+    h1.metric(
+        "Research Rows",
+        f"{len(valid_df):,}"
+    )
 
-    # --------------------------------------------------
+    h2.metric(
+        "First Valid Candle",
+        str(valid_df["timestamp"].iloc[0])
+    )
+
+    h3.metric(
+        "Latest Valid Candle",
+        str(valid_df["timestamp"].iloc[-1])
+    )
+
+
+    # ==================================================
     # PHASE 2.2: MISSING CANDLE VALIDATION
-    # --------------------------------------------------
+    # ==================================================
 
     st.divider()
-    st.header("Phase 2.2 · Missing Candle Validation")
+
+    st.header(
+        "Phase 2.2 · Missing Candle Validation"
+    )
 
     daily_diagnostics, missing_timestamps = (
         build_session_diagnostics(valid_df)
     )
 
     if daily_diagnostics.empty:
-        st.warning("No daily session data available.")
+
+        st.warning(
+            "No daily session data available."
+        )
+
     else:
+
         total_missing = int(
             daily_diagnostics["Missing Candles"].sum()
         )
@@ -472,9 +619,20 @@ try:
 
         d1, d2, d3 = st.columns(3)
 
-        d1.metric("Dates With Data", len(daily_diagnostics))
-        d2.metric("Missing Expected Candles", f"{total_missing:,}")
-        d3.metric("Full-Boundary Sessions", full_boundary_days)
+        d1.metric(
+            "Dates With Data",
+            len(daily_diagnostics)
+        )
+
+        d2.metric(
+            "Missing Expected Candles",
+            f"{total_missing:,}"
+        )
+
+        d3.metric(
+            "Full-Boundary Sessions",
+            full_boundary_days
+        )
 
         st.caption(
             "Expected session timestamps: 09:15 to 15:29 inclusive "
@@ -491,12 +649,14 @@ try:
         )
 
         if total_missing > 0:
+
             st.warning(
-                f"{total_missing} expected candle timestamps are absent "
-                "from the loaded data. Review the missing timestamp list."
+                f"{total_missing} expected candle timestamps "
+                "are absent from the loaded data."
             )
 
             with st.expander("View exact missing timestamps"):
+
                 st.dataframe(
                     missing_timestamps.head(1000),
                     use_container_width=True,
@@ -504,10 +664,13 @@ try:
                 )
 
                 if len(missing_timestamps) > 1000:
+
                     st.caption(
                         "Showing first 1,000 missing timestamps only."
                     )
+
         else:
+
             st.success(
                 "No missing expected timestamps were found "
                 "on dates containing data."
@@ -519,47 +682,176 @@ try:
         ]
 
         if not partial_days.empty:
+
             st.warning(
                 f"{len(partial_days)} dates do not contain both "
                 "the 09:15 opening and 15:29 closing boundary candles. "
                 "These dates may be partial or truncated."
             )
 
-    # Gap diagnostics retained as an additional check.
+    # Gap diagnostics
+
     time_diffs = (
-        valid_df.groupby(valid_df["timestamp"].dt.date)["timestamp"]
+        valid_df.groupby(
+            valid_df["timestamp"].dt.date
+        )["timestamp"]
         .diff()
         .dropna()
     )
 
     gap_count = int(
-        (time_diffs > pd.Timedelta(minutes=1)).sum()
+        (
+            time_diffs > pd.Timedelta(minutes=1)
+        ).sum()
     )
 
     g1, g2 = st.columns(2)
-    g1.metric("Gaps Greater Than 1 Minute", gap_count)
+
+    g1.metric(
+        "Gaps Greater Than 1 Minute",
+        gap_count
+    )
+
     g2.metric(
         "Largest Observed Gap",
-        str(time_diffs.max()) if not time_diffs.empty else "N/A"
+        str(time_diffs.max())
+        if not time_diffs.empty
+        else "N/A"
     )
 
     st.caption(
-        "A date with no stored candles is not automatically classified "
-        "as missing because exchange holidays and non-trading dates "
-        "are not verified against an exchange calendar."
+        "A date with no stored candles is not automatically "
+        "classified as missing because exchange holidays and "
+        "non-trading dates are not verified against an exchange calendar."
     )
 
-    # --------------------------------------------------
-    # PHASE 2 FEATURE ENGINE
-    # --------------------------------------------------
+
+    # ==================================================
+    # PHASE 2.3: BACKTEST DATASET INTEGRITY
+    # ==================================================
 
     st.divider()
-    st.header("Phase 2.2 · Quantitative Research Engine")
+
+    st.header(
+        "Phase 2.3 · Backtest Dataset Integrity"
+    )
+
+    st.caption(
+        "Complete sessions are separated from partial sessions. "
+        "Only complete sessions are prepared for future backtesting."
+    )
+
+    integrity_result = prepare_backtest_dataset(
+        valid_df
+    )
+
+    counts = integrity_result["counts"]
+
+    backtest_data = integrity_result["backtest_data"]
+    partial_data = integrity_result["partial_data"]
+    session_summary = integrity_result["session_summary"]
+
+    p1, p2, p3 = st.columns(3)
+
+    p1.metric(
+        "Complete Sessions",
+        counts["complete_sessions"]
+    )
+
+    p2.metric(
+        "Partial Sessions",
+        counts["partial_sessions"]
+    )
+
+    p3.metric(
+        "Backtest Eligible Candles",
+        f'{counts["complete_rows"]:,}'
+    )
+
+    p4, p5 = st.columns(2)
+
+    p4.metric(
+        "Partial Session Candles",
+        f'{counts["partial_rows"]:,}'
+    )
+
+    p5.metric(
+        "Total Checked Candles",
+        f'{counts["total_rows"]:,}'
+    )
+
+    if not session_summary.empty:
+
+        st.subheader(
+            "Complete / Partial Session Report"
+        )
+
+        st.dataframe(
+            session_summary,
+            use_container_width=True,
+            hide_index=True
+        )
+
+    if not backtest_data.empty:
+
+        st.success(
+            f'{counts["complete_sessions"]} complete sessions '
+            "are available for future backtesting."
+        )
+
+        with st.expander(
+            "View Backtest Eligible Data"
+        ):
+
+            st.dataframe(
+                backtest_data.tail(100),
+                use_container_width=True,
+                hide_index=True
+            )
+
+    else:
+
+        st.warning(
+            "No complete trading sessions are currently "
+            "available for backtesting."
+        )
+
+    if not partial_data.empty:
+
+        with st.expander(
+            "View Partial Session Data"
+        ):
+
+            st.dataframe(
+                partial_data.tail(100),
+                use_container_width=True,
+                hide_index=True
+            )
+
+    st.info(
+        "Phase 2.3 prepares and separates historical data. "
+        "It does not execute trades or claim predictive accuracy."
+    )
+
+
+    # ==================================================
+    # PHASE 2 FEATURE ENGINE
+    # ==================================================
+
+    st.divider()
+
+    st.header(
+        "Phase 2.2 · Quantitative Research Engine"
+    )
 
     features_1m = add_features(valid_df)
 
     if features_1m.empty:
-        st.error("Feature engine returned no data.")
+
+        st.error(
+            "Feature engine returned no data."
+        )
+
         st.stop()
 
     features_1m = (
@@ -569,9 +861,10 @@ try:
 
     latest_1m = features_1m.iloc[-1]
 
-    # --------------------------------------------------
+
+    # ==================================================
     # MULTI-TIMEFRAME RETURNS
-    # --------------------------------------------------
+    # ==================================================
 
     r1 = get_exact_return(features_1m, 1)
     r3 = get_exact_return(features_1m, 3)
@@ -581,12 +874,29 @@ try:
 
     c1, c2, c3, c4 = st.columns(4)
 
-    c1.metric("Latest Close", show_number(latest_1m["close"]))
-    c2.metric("1-Minute Return", show_percent(r1["return"]))
-    c3.metric("3-Minute Return", show_percent(r3["return"]))
-    c4.metric("5-Minute Return", show_percent(r5["return"]))
+    c1.metric(
+        "Latest Close",
+        show_number(latest_1m["close"])
+    )
 
-    st.subheader("Return Calculation Diagnostics")
+    c2.metric(
+        "1-Minute Return",
+        show_percent(r1["return"])
+    )
+
+    c3.metric(
+        "3-Minute Return",
+        show_percent(r3["return"])
+    )
+
+    c4.metric(
+        "5-Minute Return",
+        show_percent(r5["return"])
+    )
+
+    st.subheader(
+        "Return Calculation Diagnostics"
+    )
 
     diagnostic_rows = []
 
@@ -595,6 +905,7 @@ try:
         ("3 minutes", r3),
         ("5 minutes", r5)
     ]:
+
         diagnostic_rows.append({
             "Timeframe": label,
             "Start Time": result["start_time"],
@@ -612,11 +923,13 @@ try:
         hide_index=True
     )
 
-    # --------------------------------------------------
+
+    # ==================================================
     # TIMEFRAME RESEARCH
-    # --------------------------------------------------
+    # ==================================================
 
     st.divider()
+
     st.subheader("Timeframe Research")
 
     timeframe = st.selectbox(
@@ -626,23 +939,39 @@ try:
     )
 
     if timeframe == 1:
+
         view = features_1m.copy()
+
     else:
-        resampled = resample_candles(valid_df, timeframe)
-        view = add_features(resampled, interval_minutes=timeframe)
+
+        resampled = resample_candles(
+            valid_df,
+            timeframe
+        )
+
+        view = add_features(
+            resampled,
+            interval_minutes=timeframe
+        )
 
     if view.empty:
-        st.warning("Not enough complete candles for this timeframe.")
+
+        st.warning(
+            "Not enough complete candles for this timeframe."
+        )
+
         st.stop()
 
-    view = (
+     view = (
         view.sort_values("timestamp")
         .reset_index(drop=True)
     )
 
     latest = view.iloc[-1]
 
-    st.caption(f"Selected timeframe: {timeframe}-minute")
+    st.caption(
+        f"Selected timeframe: {timeframe}-minute"
+    )
 
     st.dataframe(
         view.tail(100),
@@ -650,71 +979,98 @@ try:
         hide_index=True
     )
 
-    # --------------------------------------------------
+
+    # ==================================================
     # INDICATORS
-    # --------------------------------------------------
+    # ==================================================
 
     st.divider()
-    st.subheader(f"Research Indicators · {timeframe}-minute")
+
+    st.subheader(
+        f"Research Indicators · {timeframe}-minute"
+    )
 
     i1, i2, i3 = st.columns(3)
 
     i1.metric(
         "Session VWAP",
-        show_number(latest.get("vwap_session", np.nan))
+        show_number(
+            latest.get("vwap_session", np.nan)
+        )
     )
 
     i2.metric(
         "VWAP Deviation",
-        show_percent(latest.get("vwap_deviation", np.nan))
+        show_percent(
+            latest.get("vwap_deviation", np.nan)
+        )
     )
 
     i3.metric(
         "Volume Z-score",
-        show_number(latest.get("volume_z20", np.nan))
+        show_number(
+            latest.get("volume_z20", np.nan)
+        )
     )
 
-    volume_available = latest.get("volume_available", False)
+    volume_available = latest.get(
+        "volume_available",
+        False
+    )
 
     if pd.isna(volume_available):
         volume_available = False
 
     if not bool(volume_available):
+
         st.info(
             "Real traded volume is unavailable for this instrument. "
             "VWAP and Volume Z-score are not reliable."
         )
 
-    # --------------------------------------------------
+
+    # ==================================================
     # REALIZED VOLATILITY
-    # --------------------------------------------------
+    # ==================================================
 
     st.divider()
+
     st.subheader("Realized Volatility")
 
     v1, v2 = st.columns(2)
 
     v1.metric(
         "5-period Realized Volatility",
-        show_number(latest.get("realized_vol_5", np.nan), 6)
+        show_number(
+            latest.get("realized_vol_5", np.nan),
+            6
+        )
     )
 
     v2.metric(
         "15-period Realized Volatility",
-        show_number(latest.get("realized_vol_15", np.nan), 6)
+        show_number(
+            latest.get("realized_vol_15", np.nan),
+            6
+        )
     )
 
-    # --------------------------------------------------
+
+    # ==================================================
     # OPENING SNAPSHOT
-    # --------------------------------------------------
+    # ==================================================
 
     st.divider()
-    st.subheader("Opening Snapshot · 9:15–9:19")
+
+    st.subheader(
+        "Opening Snapshot · 9:15–9:19"
+    )
 
     try:
-        local_time = features_1m["timestamp"].dt.tz_convert(
-            "Asia/Kolkata"
-        )
+
+        local_time = features_1m[
+            "timestamp"
+        ].dt.tz_convert("Asia/Kolkata")
 
         latest_day = local_time.dt.date.max()
 
@@ -723,24 +1079,30 @@ try:
         ].copy()
 
         snapshot = opening_snapshot(day_data)
+
         st.json(snapshot)
 
     except Exception as e:
+
         st.warning(
-            f"Opening snapshot unavailable: {type(e).__name__}: {e}"
+            f"Opening snapshot unavailable: "
+            f"{type(e).__name__}: {e}"
         )
 
-    # --------------------------------------------------
+
+    # ==================================================
     # RESEARCH STATUS
-    # --------------------------------------------------
+    # ==================================================
 
     st.divider()
+
     st.subheader("Research Engine Status")
 
     st.write(
-        "Phase 2.2 includes OHLC validation, market-session "
-        "classification, duplicate checks, daily expected-candle "
-        "coverage, missing timestamp diagnostics, exact returns, "
+        "Phase 2.3 includes historical data integrity, "
+        "complete and partial session separation, "
+        "backtest dataset preparation, OHLC validation, "
+        "missing candle diagnostics, exact returns, "
         "momentum, volatility and opening-range analysis."
     )
 
@@ -750,8 +1112,9 @@ try:
         "signals or automated execution are enabled."
     )
 
+
 except Exception as e:
+
     st.error(
         f"Research Engine Error: {type(e).__name__}: {e}"
     )
-    
