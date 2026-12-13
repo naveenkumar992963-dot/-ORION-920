@@ -28,6 +28,7 @@ def _softmax(logits):
         logits, axis=1, keepdims=True
     )
     exp_values = np.exp(logits)
+
     return exp_values / exp_values.sum(
         axis=1, keepdims=True
     )
@@ -71,6 +72,7 @@ def _class_weights(labels):
     counts = pd.Series(labels).value_counts()
 
     weights = {}
+
     for label in CLASSES:
         count = counts.get(label, 0)
 
@@ -120,6 +122,7 @@ def _fit_model(
 
     if weighted:
         weights = _class_weights(labels)
+
         sample_weights = np.array([
             weights[label] for label in labels
         ])
@@ -133,7 +136,9 @@ def _fit_model(
             probabilities - targets
         ) * sample_weights[:, None]
 
-        gradient = (x.T @ errors) / sample_weights.sum()
+        gradient = (
+            x.T @ errors
+        ) / sample_weights.sum()
 
         gradient[1:] += l2 * model_weights[1:]
 
@@ -144,6 +149,7 @@ def _fit_model(
 
 def _predict(model_weights, x):
     x = np.column_stack([np.ones(len(x)), x])
+
     probabilities = _softmax(x @ model_weights)
 
     indices = np.argmax(probabilities, axis=1)
@@ -194,10 +200,18 @@ def _metrics(actual, predicted):
         precisions.append(precision)
         f1_scores.append(f1)
 
+    total = matrix.sum()
+
     return {
-        "observations": int(matrix.sum()),
-        "accuracy": float(np.trace(matrix) / matrix.sum()),
-        "balanced_accuracy": float(np.mean(recalls)) if recalls else np.nan,
+        "observations": int(total),
+        "accuracy": (
+            float(np.trace(matrix) / total)
+            if total else np.nan
+        ),
+        "balanced_accuracy": (
+            float(np.mean(recalls))
+            if recalls else np.nan
+        ),
         "macro_precision": float(np.mean(precisions)),
         "macro_f1": float(np.mean(f1_scores)),
         "confusion_matrix": matrix.tolist(),
@@ -293,6 +307,7 @@ def run_model_improvement(
                 test_sessions,
             ):
                 train_dates = dates[:start]
+
                 test_dates = dates[
                     start:start + test_sessions
                 ]
@@ -315,13 +330,18 @@ def run_model_improvement(
                     continue
 
                 x_train, x_test = _prepare_data(
-                    train, test, available_features
+                    train,
+                    test,
+                    available_features,
                 )
 
                 if x_train is None:
                     continue
 
                 actual = test["outcome"].tolist()
+
+                # One fold number for both models
+                fold += 1
 
                 for model_name, weighted in [
                     ("BASELINE", False),
@@ -334,14 +354,14 @@ def run_model_improvement(
                     )
 
                     predicted, probabilities = _predict(
-                        fitted, x_test
+                        fitted,
+                        x_test,
                     )
 
                     result_metrics = _metrics(
-                        actual, predicted
+                        actual,
+                        predicted,
                     )
-
-                    fold += 1
 
                     fold_rows.append({
                         "timeframe_minutes": timeframe,
@@ -350,6 +370,11 @@ def run_model_improvement(
                         "fold": fold,
                         "train_sessions": len(train_dates),
                         "test_sessions": len(test_dates),
+                        "train_samples": len(train),
+                        "test_samples": len(test),
+                        "observations": result_metrics[
+                            "observations"
+                        ],
                         "accuracy": result_metrics["accuracy"],
                         "balanced_accuracy": result_metrics[
                             "balanced_accuracy"
@@ -367,6 +392,7 @@ def run_model_improvement(
                     frame["timeframe_minutes"] = timeframe
                     frame["horizon_minutes"] = horizon
                     frame["model"] = model_name
+                    frame["fold"] = fold
                     frame["predicted_outcome"] = predicted
 
                     for i, label in enumerate(CLASSES):
@@ -416,5 +442,5 @@ def run_model_improvement(
         "fold_details": fold_details,
         "predictions": predictions,
         "status": "Model comparison completed.",
-      }
-                  
+    }
+    
