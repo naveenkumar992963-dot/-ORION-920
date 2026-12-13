@@ -1933,7 +1933,6 @@ try:
                 with st.spinner(
                     "Running data integrity and leakage audit..."
                 ):
-
                     phase3_result = run_phase3_audit(
                         validation_feature_frames,
                         validation_outcomes,
@@ -1946,42 +1945,50 @@ try:
                 audit_summary = phase3_result["summary"]
 
                 if audit_summary:
-
                     st.subheader("Audit Summary")
-
                     st.json(audit_summary)
 
-                        audit_checks = phase3_result["checks"]
+                audit_checks = phase3_result["checks"]
 
-        warning_rows = pd.DataFrame()
+                if not audit_checks.empty:
+                    st.subheader("Individual Audit Checks")
 
-        if not audit_checks.empty:
+                    st.dataframe(
+                        audit_checks,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
 
-            st.subheader("Individual Audit Checks")
+                    warning_rows = audit_checks[
+                        audit_checks["check"]
+                        == "Suspicious feature names"
+                    ]
 
-            st.dataframe(
-                audit_checks,
-                use_container_width=True,
-                hide_index=True,
-            )
+                    if not warning_rows.empty:
+                        st.subheader("Suspicious Columns Details")
 
-            warning_rows = audit_checks[
-                audit_checks["check"]
-                == "Suspicious feature names"
-            ]
+                        st.code(
+                            str(warning_rows.iloc[0]["details"])
+                        )
 
-        if not warning_rows.empty:
-
-            st.subheader("Suspicious Columns Details")
-
-            st.code(
-                str(warning_rows.iloc[0]["details"])
-            )
-
-                     
                 st.subheader("Audited Dataset")
 
                 audited_dataset = phase3_result["dataset"]
+
+                if audited_dataset.empty:
+                    st.warning("No audited dataset available.")
+                else:
+                    st.write(
+                        f"Audited dataset rows: {len(audited_dataset)}"
+                    )
+
+                    st.dataframe(
+                        audited_dataset.head(100),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                    
+                
 
                 if not audited_dataset.empty:
 
