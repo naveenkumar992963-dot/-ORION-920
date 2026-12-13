@@ -1690,6 +1690,53 @@ try:
                     hide_index=True
                 )
 
+                            # ==========================================
+                # PHASE 2.7 · MODEL STABILITY ANALYSIS
+                # ==========================================
+
+                st.divider()
+                st.header("Phase 2.7 · Model Stability")
+
+                with st.spinner(
+                    "Analyzing model stability across folds..."
+                ):
+
+                    stability_result = analyze_model_stability(
+                        improvement_result
+                    )
+
+                st.subheader("Stability Analysis Status")
+                st.write(stability_result["status"])
+
+                st.subheader("Model Stability by Fold")
+
+                st.dataframe(
+                    stability_result["stability"].round(4),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.subheader("Baseline vs Weighted Stability")
+
+                st.dataframe(
+                    stability_result["comparison"].round(4),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.subheader("Exploratory Model Ranking")
+
+                st.dataframe(
+                    stability_result["best_model"].round(4),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.warning(
+                    "This ranking is exploratory research only. "
+                    "It does not establish a profitable trading model."
+                )
+
             st.info(
                 "Class weighting is an experiment. "
                 "Only out-of-sample comparisons can establish "
