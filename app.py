@@ -34,6 +34,10 @@ from orion920.phase2_validation import (
     run_walk_forward_validation,
 )
 
+from orion920.phase2_diagnostics import (
+    run_research_diagnostics,
+)
+
 
 # ==================================================
 # ORION-920 AQRM
