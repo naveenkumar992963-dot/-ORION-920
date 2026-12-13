@@ -1565,6 +1565,133 @@ try:
                     use_container_width=True,
                     hide_index=True
                 )
+
+    
+            # ==========================================
+            # PHASE 2.6 · MODEL IMPROVEMENT COMPARISON
+            # ==========================================
+
+            st.divider()
+            st.header("Phase 2.6 · Model Improvement")
+
+            st.caption(
+                "Baseline vs Class-Weighted model. "
+                "Same chronological validation framework."
+            )
+
+            with st.spinner(
+                "Comparing baseline and class-weighted models..."
+            ):
+
+                improvement_result = run_model_improvement(
+                    validation_feature_frames,
+                    validation_outcomes,
+                    min_train_sessions=10,
+                    test_sessions=3
+                )
+
+            st.subheader("Improvement Status")
+            st.write(improvement_result["status"])
+
+            improvement_summary = improvement_result["summary"]
+
+            if improvement_summary.empty:
+
+                st.warning(
+                    "No sufficient data for model comparison."
+                )
+
+            else:
+
+                st.subheader("Model Performance Comparison")
+
+                st.dataframe(
+                    improvement_summary.drop(
+                        columns=["confusion_matrix"],
+                        errors="ignore"
+                    ).round(4),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.subheader("Model Comparison by Metric")
+
+                comparison = improvement_summary.pivot_table(
+                    index=[
+                        "timeframe_minutes",
+                        "horizon_minutes"
+                    ],
+                    columns="model",
+                    values=[
+                        "accuracy",
+                        "balanced_accuracy",
+                        "macro_f1"
+                    ]
+                )
+
+                st.dataframe(
+                    comparison.round(4),
+                    use_container_width=True
+                )
+
+                st.subheader("Improved Model Prediction Bias")
+
+                weighted_predictions = (
+                    improvement_result["predictions"]
+                )
+
+                weighted_predictions = weighted_predictions[
+                    weighted_predictions["model"]
+                    == "CLASS_WEIGHTED"
+                ]
+
+                bias_rows = []
+
+                for label in ["DOWN", "FLAT", "UP"]:
+
+                    actual_count = int(
+                        (
+                            weighted_predictions["outcome"]
+                            == label
+                        ).sum()
+                    )
+
+                    predicted_count = int(
+                        (
+                            weighted_predictions["predicted_outcome"]
+                            == label
+                        ).sum()
+                    )
+
+                    bias_rows.append({
+                        "class": label,
+                        "actual_count": actual_count,
+                        "predicted_count": predicted_count,
+                    })
+
+                st.dataframe(
+                    pd.DataFrame(bias_rows),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.subheader("Improvement Fold Details")
+
+                st.dataframe(
+                    improvement_result["fold_details"].drop(
+                        columns=["confusion_matrix"],
+                        errors="ignore"
+                    ).round(4),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+            st.info(
+                "Class weighting is an experiment. "
+                "Only out-of-sample comparisons can establish "
+                "whether it improves model performance."
+            )
+            
     st.info(
         "Walk-forward results are historical out-of-sample "
         "research metrics. They are not guaranteed future accuracy, "
