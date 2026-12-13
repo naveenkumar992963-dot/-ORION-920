@@ -10,10 +10,11 @@ import numpy as np
 
 TIMEFRAMES = [1, 3, 5]
 HORIZONS = [5, 10, 15]
+MARKET_TIMEZONE = "Asia/Kolkata"
 
 
 def prepare_backtest_data(df):
-    """Clean and sort historical OHLC candle data."""
+    """Clean and standardize historical OHLC data."""
 
     required = [
         "timestamp",
@@ -33,24 +34,26 @@ def prepare_backtest_data(df):
 
     if missing:
         raise ValueError(
-            f"Missing columns: {missing}"
+            f"Missing required columns: {missing}"
         )
 
     data = df.copy()
 
-    data["timestamp"] = pd.to_datetime(
+    timestamps = pd.to_datetime(
         data["timestamp"],
         errors="coerce"
     )
 
-    if data["timestamp"].dt.tz is None:
-        data["timestamp"] = data[
-            "timestamp"
-        ].dt.tz_localize("Asia/Kolkata")
+    if timestamps.dt.tz is None:
+        timestamps = timestamps.dt.tz_localize(
+            MARKET_TIMEZONE
+        )
     else:
-        data["timestamp"] = data[
-            "timestamp"
-        ].dt.tz_convert("Asia/Kolkata")
+        timestamps = timestamps.dt.tz_convert(
+            MARKET_TIMEZONE
+        )
+
+    data["timestamp"] = timestamps
 
     for col in ["open", "high", "low", "close"]:
         data[col] = pd.to_numeric(
@@ -60,15 +63,6 @@ def prepare_backtest_data(df):
 
     data = data.dropna(
         subset=required
-    )
-
-    data = data.sort_values(
-        "timestamp"
-    )
-
-    data = data.drop_duplicates(
-        subset=["timestamp"],
-        keep="last"
     )
 
     valid = (
@@ -82,6 +76,15 @@ def prepare_backtest_data(df):
 
     data = data.loc[valid].copy()
 
+    data = data.sort_values(
+        "timestamp"
+    )
+
+    data = data.drop_duplicates(
+        subset=["timestamp"],
+        keep="last"
+    )
+
     data["session_date"] = (
         data["timestamp"].dt.date
     )
@@ -90,10 +93,12 @@ def prepare_backtest_data(df):
 
 
 def resample_for_backtest(df, minutes):
-    """Create complete intraday candles from 1-minute data."""
+    """Build complete intraday candles."""
 
     if minutes not in TIMEFRAMES:
-        raise ValueError("Unsupported timeframe")
+        raise ValueError(
+            "Unsupported timeframe"
+        )
 
     data = prepare_backtest_data(df)
 
@@ -109,8 +114,10 @@ def resample_for_backtest(df, minutes):
 
         day = day.set_index("timestamp")
 
+        rule = f"{minutes}min"
+
         candles = day.resample(
-            f"{minutes}min",
+            rule,
             origin="start_day",
             offset="15min",
             label="left",
@@ -123,7 +130,7 @@ def resample_for_backtest(df, minutes):
         })
 
         counts = day["close"].resample(
-            f"{minutes}min",
+            rule,
             origin="start_day",
             offset="15min",
             label="left",
@@ -135,11 +142,18 @@ def resample_for_backtest(df, minutes):
         ]
 
         candles = candles.dropna(
-            subset=["open", "high", "low", "close"]
+            subset=[
+                "open",
+                "high",
+                "low",
+                "close"
+            ]
         )
 
         if not candles.empty:
-            frames.append(candles.reset_index())
+            frames.append(
+                candles.reset_index()
+            )
 
     if not frames:
         return pd.DataFrame()
@@ -160,10 +174,14 @@ def resample_for_backtest(df, minutes):
 
 def calculate_future_outcomes(df):
     """
-    Calculate actual future movement after each candle.
+    Measure future movement after each candle closes.
 
-    Future horizons are measured in 1-minute candles.
-    No future information is used to create a signal.
+    Example:
+    5-minute candle starting 09:15 closes at 09:20.
+    A 5-minute horizon targets 09:25.
+
+    Future prices are looked up exactly.
+    Cross-session outcomes are excluded.
     """
 
     data = prepare_backtest_data(df)
@@ -183,41 +201,12 @@ def calculate_future_outcomes(df):
         if candles.empty:
             continue
 
-        candles = candles.copy()
-
-        candles["session_date"] = (
-            candles["timestamp"].dt.date
-        )
+        # Exact timestamp-to-close lookup.
+        close_lookup = data.set_index(
+            "timestamp"
+        )["close"]
 
         for horizon in HORIZONS:
-
-            future_close = (
-                data.set_index("timestamp")
-                ["close"]
-            )
-
-            # Exact future timestamp lookup:
-            # avoids crossing session boundaries.
-            future_times = (
-                candles["timestamp"]
-                + pd.Timedelta(minutes=horizon)
-            )
-
-            future_dates = future_times.dt.date
-
-            same_day = (
-                future_dates
-                == candles["session_date"]
-            )
-
-            lookup = future_close.reindex(
-                pd.DatetimeIndex(future_times)
-            )
-
-            valid_future = (
-                same_day
-                & lookup.notna().to_numpy()
-            )
 
             result = candles[
                 [
@@ -230,11 +219,34 @@ def calculate_future_outcomes(df):
                 ]
             ].copy()
 
+            # Candle start + candle duration + future horizon.
+            future_times = (
+                result["timestamp"]
+                + pd.Timedelta(
+                    minutes=timeframe + horizon
+                )
+            )
+
+            future_dates = future_times.dt.date
+
+            same_day = (
+                future_dates.to_numpy()
+                == result["session_date"].to_numpy()
+            )
+
+            future_prices = close_lookup.reindex(
+                pd.DatetimeIndex(future_times)
+            )
+
+            available = (
+                same_day
+                & future_prices.notna().to_numpy()
+            )
+
             result["timeframe_minutes"] = timeframe
             result["horizon_minutes"] = horizon
-
             result["future_timestamp"] = future_times
-            result["future_close"] = lookup.to_numpy()
+            result["future_close"] = future_prices.to_numpy()
 
             result["future_points"] = (
                 result["future_close"]
@@ -260,7 +272,7 @@ def calculate_future_outcomes(df):
             )
 
             result.loc[
-                ~valid_future,
+                ~available,
                 [
                     "future_timestamp",
                     "future_close",
@@ -270,7 +282,7 @@ def calculate_future_outcomes(df):
             ] = np.nan
 
             result.loc[
-                ~valid_future,
+                ~available,
                 "outcome"
             ] = "UNAVAILABLE"
 
@@ -286,7 +298,7 @@ def calculate_future_outcomes(df):
 
 
 def summarize_backtest_outcomes(outcomes):
-    """Summarize actual historical outcomes."""
+    """Summarize historical future price movements."""
 
     if outcomes is None or outcomes.empty:
         return pd.DataFrame()
@@ -307,9 +319,18 @@ def summarize_backtest_outcomes(outcomes):
         )
         .agg(
             observations=("outcome", "count"),
-            up_count=("outcome", lambda x: (x == "UP").sum()),
-            down_count=("outcome", lambda x: (x == "DOWN").sum()),
-            flat_count=("outcome", lambda x: (x == "FLAT").sum()),
+            up_count=(
+                "outcome",
+                lambda x: (x == "UP").sum()
+            ),
+            down_count=(
+                "outcome",
+                lambda x: (x == "DOWN").sum()
+            ),
+            flat_count=(
+                "outcome",
+                lambda x: (x == "FLAT").sum()
+            ),
             average_points=("future_points", "mean"),
             median_points=("future_points", "median")
         )
@@ -335,4 +356,4 @@ def summarize_backtest_outcomes(outcomes):
     )
 
     return summary
-          
+    
