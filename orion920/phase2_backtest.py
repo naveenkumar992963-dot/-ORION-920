@@ -223,7 +223,7 @@ def calculate_future_outcomes(df):
             future_times = (
                 result["timestamp"]
                 + pd.Timedelta(
-                    minutes=timeframe + horizon
+                    minutes=timeframe + horizon - 1
                 )
             )
 
