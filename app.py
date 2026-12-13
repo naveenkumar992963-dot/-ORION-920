@@ -46,6 +46,10 @@ from orion920.phase2_model_stability import (
     analyze_model_stability,
 )
 
+from orion920.phase2_robustness import (
+    analyze_robustness,
+)
+
 
 # ==================================================
 # ORION-920 AQRM
