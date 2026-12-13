@@ -1737,6 +1737,74 @@ try:
                     "It does not establish a profitable trading model."
                 )
 
+                
+                # ==========================================
+                # PHASE 2.8 · FOLD-LEVEL AUDIT
+                # ==========================================
+
+                st.divider()
+                st.header("Phase 2.8 · Fold-Level Audit")
+
+                fold_audit = stability_result["fold_audit"]
+
+                if fold_audit.empty:
+
+                    st.warning(
+                        "No fold audit data available."
+                    )
+
+                else:
+
+                    st.success(
+                        "Fold-level audit generated successfully."
+                    )
+
+                    st.subheader("Fold Audit Results")
+
+                    st.dataframe(
+                        fold_audit.round(4),
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                    st.subheader("Sample Count Verification")
+
+                    matched_folds = int(
+                        fold_audit["sample_counts_match"].sum()
+                    )
+
+                    total_folds = len(fold_audit)
+
+                    st.write(
+                        f"Matching sample-count folds: "
+                        f"{matched_folds} / {total_folds}"
+                    )
+
+                    st.subheader("Model Comparison by Fold")
+
+                    st.dataframe(
+                        fold_audit[
+                            [
+                                "timeframe_minutes",
+                                "horizon_minutes",
+                                "fold",
+                                "balanced_accuracy_difference",
+                                "accuracy_difference",
+                                "macro_f1_difference",
+                            ]
+                        ].round(4),
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                    st.info(
+                        "Positive differences favor CLASS_WEIGHTED. "
+                        "Negative differences favor BASELINE. "
+                        "This is historical validation, not a "
+                        "guarantee of future performance."
+                    )
+
+                    
             st.info(
                 "Class weighting is an experiment. "
                 "Only out-of-sample comparisons can establish "
