@@ -2,7 +2,7 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
-from datetime import date, timedelta
+from datetime import date, timedelta, time
 
 from orion920.storage import init_db, load_candles
 from orion920.upstox_history import download_history
@@ -25,15 +25,15 @@ st.set_page_config(
 
 st.title("ORION-920 · AQRM")
 st.caption(
-    "Phase 2 — Quantitative Research Foundation | "
+    "Phase 2.1 — Timestamp & Multi-Timeframe Validation | "
     "Historical Data | Research Only | Manual Execution"
 )
 
 init_db()
 
 st.warning(
-    "Research system only. Live prediction, CE/PE signals "
-    "and automated order execution are not enabled."
+    "Research system only. Prediction models, live CE/PE "
+    "signals and automated order execution are not enabled."
 )
 
 
@@ -55,51 +55,55 @@ def show_number(value, decimals=2):
 
 def get_exact_return(data, minutes):
     """
-    Calculate return only when an exact earlier timestamp exists.
-    Avoids treating missing candles as consecutive minutes.
+    Calculate return using an exact earlier 1-minute candle.
+    Both candles must belong to the same trading date.
     """
 
+    result = {
+        "return": np.nan,
+        "start_time": None,
+        "end_time": None,
+        "start_close": np.nan,
+        "end_close": np.nan,
+        "points": np.nan,
+        "status": "Insufficient data"
+    }
+
     if len(data) < 2:
-        return {
-            "return": np.nan,
-            "start_time": None,
-            "end_time": None,
-            "status": "Insufficient data"
-        }
+        return result
 
     latest = data.iloc[-1]
     end_time = latest["timestamp"]
     start_time = end_time - pd.Timedelta(minutes=minutes)
 
+    result["start_time"] = start_time
+    result["end_time"] = end_time
+    result["end_close"] = float(latest["close"])
+
+    if start_time.date() != end_time.date():
+        result["status"] = "Different trading dates"
+        return result
+
     matches = data[data["timestamp"] == start_time]
 
     if matches.empty:
-        return {
-            "return": np.nan,
-            "start_time": start_time,
-            "end_time": end_time,
-            "status": "Exact earlier candle unavailable"
-        }
+        result["status"] = "Exact earlier candle unavailable"
+        return result
 
     start_close = float(matches.iloc[-1]["close"])
     end_close = float(latest["close"])
 
-    if start_close <= 0:
-        return {
-            "return": np.nan,
-            "start_time": start_time,
-            "end_time": end_time,
-            "status": "Invalid starting price"
-        }
+    result["start_close"] = start_close
+    result["points"] = end_close - start_close
 
-    result = end_close / start_close - 1
+    if not np.isfinite(start_close) or start_close <= 0:
+        result["status"] = "Invalid starting price"
+        return result
 
-    return {
-        "return": result,
-        "start_time": start_time,
-        "end_time": end_time,
-        "status": "Available"
-    }
+    result["return"] = end_close / start_close - 1
+    result["status"] = "Available"
+
+    return result
 
 
 # --------------------------------------------------
@@ -127,14 +131,13 @@ with st.sidebar:
 
         try:
             with st.spinner("Downloading historical candles..."):
-
                 n = download_history(start, end, 1)
 
             st.success(f"Saved/updated {n} candles")
             st.rerun()
 
         except Exception as e:
-            st.error(str(e))
+            st.error(f"{type(e).__name__}: {e}")
 
 
 # --------------------------------------------------
@@ -142,10 +145,7 @@ with st.sidebar:
 # --------------------------------------------------
 
 st.subheader("Instrument Configuration")
-
-st.code(
-    NIFTY_INSTRUMENT_KEY or "Not configured"
-)
+st.code(NIFTY_INSTRUMENT_KEY or "Not configured")
 
 
 # --------------------------------------------------
@@ -155,12 +155,10 @@ st.code(
 df = load_candles(10000)
 
 if df.empty:
-
     st.info(
         "Database is empty. Configure Upstox credentials "
         "and import historical data."
     )
-
     st.stop()
 
 
@@ -181,15 +179,17 @@ try:
         subset=["timestamp", "open", "high", "low", "close"]
     )
 
-    df = df.sort_values("timestamp")
-
-    df = df.drop_duplicates(
-        subset=["timestamp"],
-        keep="last"
-    ).reset_index(drop=True)
+    # Normalize all timestamps to Indian Standard Time.
+    if df["timestamp"].dt.tz is None:
+        df["timestamp"] = df["timestamp"].dt.tz_localize(
+            "Asia/Kolkata"
+        )
+    else:
+        df["timestamp"] = df["timestamp"].dt.tz_convert(
+            "Asia/Kolkata"
+        )
 
     for col in ["open", "high", "low", "close", "volume"]:
-
         if col in df.columns:
             df[col] = pd.to_numeric(
                 df[col],
@@ -200,12 +200,23 @@ try:
         subset=["open", "high", "low", "close"]
     )
 
+    df = df.sort_values("timestamp")
+
+    duplicate_count = int(
+        df.duplicated(subset=["timestamp"]).sum()
+    )
+
+    df = df.drop_duplicates(
+        subset=["timestamp"],
+        keep="last"
+    ).reset_index(drop=True)
+
     if df.empty:
         st.error("No valid OHLC candles available.")
         st.stop()
 
     # --------------------------------------------------
-    # DATA QUALITY
+    # BASIC DATA QUALITY
     # --------------------------------------------------
 
     st.divider()
@@ -214,31 +225,104 @@ try:
     issues = validate_candles(df)
 
     if issues:
-
         for issue in issues:
             st.error(issue)
-
     else:
+        st.success("Basic OHLC data-quality checks passed.")
 
-        st.success(
-            "Basic OHLC data-quality checks passed."
+    st.metric("Duplicate timestamps removed", duplicate_count)
+
+    # --------------------------------------------------
+    # MARKET SESSION VALIDATION
+    # --------------------------------------------------
+
+    st.divider()
+    st.header("Market Session Validation")
+
+    minute_of_day = (
+        df["timestamp"].dt.hour * 60
+        + df["timestamp"].dt.minute
+    )
+
+    weekday_mask = df["timestamp"].dt.weekday < 5
+
+    # Regular NSE session: 09:15 to 15:30 IST.
+    session_mask = (
+        weekday_mask
+        & (minute_of_day >= 9 * 60 + 15)
+        & (minute_of_day <= 15 * 60 + 30)
+    )
+
+    valid_df = df.loc[session_mask].copy()
+    excluded_df = df.loc[~session_mask].copy()
+
+    a, b, c = st.columns(3)
+
+    a.metric("Total Valid OHLC Rows", f"{len(df):,}")
+    b.metric("Market-session Rows", f"{len(valid_df):,}")
+    c.metric("Outside-session Rows", f"{len(excluded_df):,}")
+
+    if not excluded_df.empty:
+
+        st.warning(
+            "Some candles are outside regular NSE market hours "
+            "or fall on weekends. They are excluded from research."
         )
+
+        with st.expander("View excluded candles"):
+            st.dataframe(
+                excluded_df[
+                    ["timestamp", "open", "high", "low", "close"]
+                ].tail(100),
+                use_container_width=True,
+                hide_index=True
+            )
+
+    if valid_df.empty:
+        st.error("No candles found inside regular NSE market hours.")
+        st.stop()
+
+    valid_df = valid_df.reset_index(drop=True)
+
+    # --------------------------------------------------
+    # CANDLE DATA SUMMARY
+    # --------------------------------------------------
+
+    st.divider()
+    st.subheader("Historical Data Summary")
 
     col1, col2, col3 = st.columns(3)
 
-    col1.metric(
-        "Historical Rows",
-        f"{len(df):,}"
+    col1.metric("Research Rows", f"{len(valid_df):,}")
+    col2.metric("First Valid Candle", str(valid_df["timestamp"].iloc[0]))
+    col3.metric("Latest Valid Candle", str(valid_df["timestamp"].iloc[-1]))
+
+    # --------------------------------------------------
+    # GAP VALIDATION
+    # --------------------------------------------------
+
+    st.divider()
+    st.subheader("Missing Candle Diagnostics")
+
+    time_diffs = (
+        valid_df.groupby(valid_df["timestamp"].dt.date)["timestamp"]
+        .diff()
+        .dropna()
     )
 
-    col2.metric(
-        "First Candle",
-        str(df["timestamp"].iloc[0])
+    gap_count = int((time_diffs > pd.Timedelta(minutes=1)).sum())
+
+    g1, g2 = st.columns(2)
+
+    g1.metric("Gaps Greater Than 1 Minute", gap_count)
+    g2.metric(
+        "Largest Observed Gap",
+        str(time_diffs.max()) if not time_diffs.empty else "N/A"
     )
 
-    col3.metric(
-        "Latest Candle",
-        str(df["timestamp"].iloc[-1])
+    st.caption(
+        "Gaps are counted within each date. Market breaks and "
+        "missing candles are not automatically treated as continuous data."
     )
 
     # --------------------------------------------------
@@ -246,18 +330,22 @@ try:
     # --------------------------------------------------
 
     st.divider()
-    st.header("Phase 2 · Quantitative Research Engine")
+    st.header("Phase 2.1 · Quantitative Research Engine")
 
-    features_1m = add_features(df)
+    features_1m = add_features(valid_df)
 
     if features_1m.empty:
         st.error("Feature engine returned no data.")
         st.stop()
 
+    features_1m = features_1m.sort_values(
+        "timestamp"
+    ).reset_index(drop=True)
+
     latest_1m = features_1m.iloc[-1]
 
     # --------------------------------------------------
-    # EXACT MULTI-TIMEFRAME RETURNS
+    # MULTI-TIMEFRAME RETURNS
     # --------------------------------------------------
 
     r1 = get_exact_return(features_1m, 1)
@@ -273,65 +361,48 @@ try:
         show_number(latest_1m["close"])
     )
 
-    c2.metric(
-        "1-Minute Return",
-        show_percent(r1["return"])
-    )
-
-    c3.metric(
-        "3-Minute Return",
-        show_percent(r3["return"])
-    )
-
-    c4.metric(
-        "5-Minute Return",
-        show_percent(r5["return"])
-    )
+    c2.metric("1-Minute Return", show_percent(r1["return"]))
+    c3.metric("3-Minute Return", show_percent(r3["return"]))
+    c4.metric("5-Minute Return", show_percent(r5["return"]))
 
     # --------------------------------------------------
     # RETURN DIAGNOSTICS
     # --------------------------------------------------
 
-    with st.expander("Return Calculation Diagnostics"):
+    st.subheader("Return Calculation Diagnostics")
 
-        diagnostics = pd.DataFrame([
+    diagnostic_rows = []
 
-            {
-                "Timeframe": "1 minute",
-                "Start Time": r1["start_time"],
-                "End Time": r1["end_time"],
-                "Return": show_percent(r1["return"]),
-                "Status": r1["status"]
-            },
+    for label, result in [
+        ("1 minute", r1),
+        ("3 minutes", r3),
+        ("5 minutes", r5)
+    ]:
 
-            {
-                "Timeframe": "3 minutes",
-                "Start Time": r3["start_time"],
-                "End Time": r3["end_time"],
-                "Return": show_percent(r3["return"]),
-                "Status": r3["status"]
-            },
+        diagnostic_rows.append({
+            "Timeframe": label,
+            "Start Time": result["start_time"],
+            "End Time": result["end_time"],
+            "Start Close": show_number(result["start_close"]),
+            "End Close": show_number(result["end_close"]),
+            "Point Change": show_number(result["points"]),
+            "Return": show_percent(result["return"]),
+            "Status": result["status"]
+        })
 
-            {
-                "Timeframe": "5 minutes",
-                "Start Time": r5["start_time"],
-                "End Time": r5["end_time"],
-                "Return": show_percent(r5["return"]),
-                "Status": r5["status"]
-            }
+    diagnostics = pd.DataFrame(diagnostic_rows)
 
-        ])
+    st.dataframe(
+        diagnostics,
+        use_container_width=True,
+        hide_index=True
+    )
 
-        st.dataframe(
-            diagnostics,
-            use_container_width=True,
-            hide_index=True
-        )
-
-        st.caption(
-            "Returns are calculated only when the exact "
-            "earlier timestamp exists."
-        )
+    st.caption(
+        "All returns use exact earlier timestamps from the same "
+        "trading date. Identical returns must be checked against "
+        "the displayed starting and ending prices."
+    )
 
     # --------------------------------------------------
     # TIMEFRAME RESEARCH
@@ -347,31 +418,24 @@ try:
     )
 
     if timeframe == 1:
-
         view = features_1m.copy()
-
     else:
-
         resampled = resample_candles(
-            df,
+            valid_df,
             timeframe
         )
-
         view = add_features(resampled)
 
     if view.empty:
-
         st.warning(
             "Not enough complete candles for this timeframe."
         )
-
         st.stop()
 
+    view = view.sort_values("timestamp").reset_index(drop=True)
     latest = view.iloc[-1]
 
-    st.caption(
-        f"Selected timeframe: {timeframe}-minute"
-    )
+    st.caption(f"Selected timeframe: {timeframe}-minute")
 
     st.dataframe(
         view.tail(100),
@@ -384,40 +448,38 @@ try:
     # --------------------------------------------------
 
     st.divider()
-
-    st.subheader(
-        f"Research Indicators · {timeframe}-minute"
-    )
+    st.subheader(f"Research Indicators · {timeframe}-minute")
 
     i1, i2, i3 = st.columns(3)
 
     i1.metric(
         "Session VWAP",
-        show_number(latest["vwap_session"])
+        show_number(latest.get("vwap_session", np.nan))
     )
 
     i2.metric(
         "VWAP Deviation",
-        show_percent(latest["vwap_deviation"])
+        show_percent(latest.get("vwap_deviation", np.nan))
     )
 
     i3.metric(
         "Volume Z-score",
-        show_number(latest["volume_z20"])
+        show_number(latest.get("volume_z20", np.nan))
     )
 
-    if (
-        "volume_available" in latest.index
-        and not bool(latest["volume_available"])
-    ):
+    volume_available = latest.get("volume_available", False)
 
+    if pd.isna(volume_available):
+        volume_available = False
+
+    if not bool(volume_available):
         st.info(
-            "Real traded volume is unavailable for this "
-            "instrument. VWAP and Volume Z-score are not reliable."
+            "Real traded volume is unavailable for this instrument. "
+            "VWAP and Volume Z-score are not reliable."
         )
 
     # --------------------------------------------------
-    # VOLATILITY
+    # REALIZED VOLATILITY
     # --------------------------------------------------
 
     st.divider()
@@ -427,18 +489,12 @@ try:
 
     v1.metric(
         "5-period Realized Volatility",
-        show_number(
-            latest["realized_vol_5"],
-            6
-        )
+        show_number(latest.get("realized_vol_5", np.nan), 6)
     )
 
     v2.metric(
         "15-period Realized Volatility",
-        show_number(
-            latest["realized_vol_15"],
-            6
-        )
+        show_number(latest.get("realized_vol_15", np.nan), 6)
     )
 
     # --------------------------------------------------
@@ -446,30 +502,19 @@ try:
     # --------------------------------------------------
 
     st.divider()
-
-    st.subheader(
-        "Opening Snapshot · 9:15–9:19"
-    )
+    st.subheader("Opening Snapshot · 9:15–9:19")
 
     try:
 
-        timestamps = features_1m["timestamp"]
-
-        if timestamps.dt.tz is not None:
-
-            local_time = timestamps.dt.tz_convert(
-                "Asia/Kolkata"
-            )
-
-        else:
-
-            local_time = timestamps
+        local_time = features_1m["timestamp"].dt.tz_convert(
+            "Asia/Kolkata"
+        )
 
         latest_day = local_time.dt.date.max()
 
         day_data = features_1m[
             local_time.dt.date == latest_day
-        ]
+        ].copy()
 
         snapshot = opening_snapshot(day_data)
 
@@ -478,7 +523,7 @@ try:
     except Exception as e:
 
         st.warning(
-            f"Opening snapshot unavailable: {e}"
+            f"Opening snapshot unavailable: {type(e).__name__}: {e}"
         )
 
     # --------------------------------------------------
@@ -486,19 +531,18 @@ try:
     # --------------------------------------------------
 
     st.divider()
-
     st.subheader("Research Engine Status")
 
     st.write(
-        "Phase 2 includes historical OHLC data, "
-        "data-quality checks, multi-timeframe returns, "
-        "momentum, volatility, VWAP availability checks "
-        "and opening-range analysis."
+        "Phase 2.1 includes historical OHLC data, "
+        "market-session validation, duplicate timestamp checks, "
+        "missing-candle diagnostics, exact multi-timeframe returns, "
+        "momentum, volatility and opening-range analysis."
     )
 
     st.info(
-        "Prediction models, calibrated probabilities, "
-        "live signals and automated execution are not enabled."
+        "Prediction models, calibrated probabilities, live signals "
+        "and automated execution are not enabled."
     )
 
 except Exception as e:
