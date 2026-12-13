@@ -1,6 +1,7 @@
 
 import streamlit as st
 import pandas as pd
+import numpy as np
 from datetime import date, timedelta
 
 from orion920.storage import init_db, load_candles
@@ -13,7 +14,10 @@ from orion920.phase2_research import (
     opening_snapshot,
 )
 
-st.set_page_config(page_title="ORION-920 AQRM", layout="wide")
+st.set_page_config(
+    page_title="ORION-920 AQRM",
+    layout="wide"
+)
 
 st.title("ORION-920 · AQRM")
 st.caption(
@@ -28,6 +32,19 @@ st.warning(
     "CE/PE signal या order execution उपलब्ध नहीं है।"
 )
 
+
+def show_percent(value):
+    if pd.isna(value):
+        return "N/A"
+    return f"{value * 100:.4f}%"
+
+
+def show_number(value, decimals=2):
+    if pd.isna(value):
+        return "N/A"
+    return f"{value:.{decimals}f}"
+
+
 with st.sidebar:
     st.subheader("Historical import · Upstox V3")
 
@@ -35,19 +52,26 @@ with st.sidebar:
         "From",
         value=date.today() - timedelta(days=28)
     )
+
     end = st.date_input(
         "To",
         value=date.today() - timedelta(days=1)
     )
 
-    if st.button("Download NIFTY 1-minute history", type="primary"):
+    if st.button(
+        "Download NIFTY 1-minute history",
+        type="primary"
+    ):
         try:
             with st.spinner("Downloading candles..."):
                 n = download_history(start, end, 1)
+
             st.success(f"Saved/updated {n} candles")
             st.rerun()
+
         except Exception as e:
             st.error(str(e))
+
 
 st.subheader("Instrument configuration")
 st.code(NIFTY_INSTRUMENT_KEY or "Not configured")
@@ -61,48 +85,89 @@ if df.empty:
     )
 
 else:
-    df = df.copy()
-    df["timestamp"] = pd.to_datetime(
-        df["timestamp"], errors="coerce"
-    )
-    df = df.dropna(subset=["timestamp"])
-
-    issues = validate_candles(df)
-
-    if issues:
-        st.error("Data quality issues: " + "; ".join(issues))
-    else:
-        st.success("Basic OHLC data-quality checks passed.")
-
-    st.metric("Historical rows", len(df))
-
-    st.divider()
-    st.header("Phase 2 · Research Engine")
-
     try:
-        features = add_features(df)
+        df = df.copy()
 
-        latest = features.iloc[-1]
+        df["timestamp"] = pd.to_datetime(
+            df["timestamp"],
+            errors="coerce"
+        )
+
+        df = df.dropna(subset=["timestamp"])
+        df = df.sort_values("timestamp")
+        df = df.drop_duplicates(
+            subset=["timestamp"],
+            keep="last"
+        ).reset_index(drop=True)
+
+        issues = validate_candles(df)
+
+        if issues:
+            st.error(
+                "Data quality issues: " + "; ".join(issues)
+            )
+        else:
+            st.success(
+                "Basic OHLC data-quality checks passed."
+            )
+
+        st.metric("Historical rows", len(df))
+
+        st.divider()
+        st.header("Phase 2 · Research Engine")
+
+        # Base 1-minute features
+        features_1m = add_features(df)
+
+        if features_1m.empty:
+            st.warning("No valid candle data available.")
+            st.stop()
+
+        latest_1m = features_1m.iloc[-1]
+
+        # Calculate returns explicitly from 1-minute closes
+        close = features_1m["close"]
+
+        return_1m = (
+            close.iloc[-1] / close.iloc[-2] - 1
+            if len(close) >= 2 else np.nan
+        )
+
+        return_3m = (
+            close.iloc[-1] / close.iloc[-4] - 1
+            if len(close) >= 4 else np.nan
+        )
+
+        return_5m = (
+            close.iloc[-1] / close.iloc[-6] - 1
+            if len(close) >= 6 else np.nan
+        )
+
+        st.subheader("Multi-Timeframe Returns")
 
         c1, c2, c3, c4 = st.columns(4)
 
-        c1.metric("Latest Close", f"{latest['close']:.2f}")
-        c2.metric(
-            "1-minute Return",
-            f"{latest['return_1m'] * 100:.4f}%"
-            if pd.notna(latest["return_1m"]) else "N/A"
-        )
-        c3.metric(
-            "3-minute Return",
-            f"{latest['return_3m'] * 100:.4f}%"
-            if pd.notna(latest["return_3m"]) else "N/A"
-        )
-        c4.metric(
-            "5-minute Return",
-            f"{latest['return_5m'] * 100:.4f}%"
-            if pd.notna(latest["return_5m"]) else "N/A"
+        c1.metric(
+            "Latest Close",
+            show_number(latest_1m["close"])
         )
 
+        c2.metric(
+            "1-minute Return",
+            show_percent(return_1m)
+        )
+
+        c3.metric(
+            "3-minute Return",
+            show_percent(return_3m)
+        )
+
+        c4.metric(
+            "5-minute Return",
+            show_percent(return_5m)
+        )
+
+        st.divider()
         st.subheader("Timeframe Research")
 
         timeframe = st.selectbox(
@@ -112,10 +177,25 @@ else:
         )
 
         if timeframe == 1:
-            view = features
+            view = features_1m.copy()
         else:
-            view = resample_candles(df, timeframe)
-            view = add_features(view)
+            resampled = resample_candles(
+                df,
+                timeframe
+            )
+            view = add_features(resampled)
+
+        if view.empty:
+            st.warning(
+                "Not enough complete candles for this timeframe."
+            )
+            st.stop()
+
+        latest = view.iloc[-1]
+
+        st.caption(
+            f"Selected timeframe: {timeframe}-minute"
+        )
 
         st.dataframe(
             view.tail(100),
@@ -123,54 +203,72 @@ else:
             hide_index=True
         )
 
-        st.subheader("Research Indicators")
+        st.divider()
+        st.subheader(
+            f"Research Indicators · {timeframe}-minute"
+        )
 
         i1, i2, i3 = st.columns(3)
 
         i1.metric(
             "Session VWAP",
-            f"{latest['vwap_session']:.2f}"
-            if pd.notna(latest["vwap_session"]) else "N/A"
+            show_number(latest["vwap_session"])
         )
 
         i2.metric(
             "VWAP Deviation",
-            f"{latest['vwap_deviation'] * 100:.4f}%"
-            if pd.notna(latest["vwap_deviation"]) else "N/A"
+            show_percent(latest["vwap_deviation"])
         )
 
         i3.metric(
             "Volume Z-score",
-            f"{latest['volume_z20']:.2f}"
-            if pd.notna(latest["volume_z20"]) else "N/A"
+            show_number(latest["volume_z20"])
         )
 
+        if (
+            "volume_available" in latest.index
+            and not bool(latest["volume_available"])
+        ):
+            st.info(
+                "Real traded volume is unavailable. "
+                "VWAP and Volume Z-score cannot be reliably calculated."
+            )
+
+        st.divider()
         st.subheader("Volatility")
 
         v1, v2 = st.columns(2)
 
         v1.metric(
-            "5-minute realized volatility",
-            f"{latest['realized_vol_5']:.6f}"
-            if pd.notna(latest["realized_vol_5"]) else "N/A"
+            "5-period realized volatility",
+            show_number(
+                latest["realized_vol_5"], 6
+            )
         )
 
         v2.metric(
-            "15-minute realized volatility",
-            f"{latest['realized_vol_15']:.6f}"
-            if pd.notna(latest["realized_vol_15"]) else "N/A"
+            "15-period realized volatility",
+            show_number(
+                latest["realized_vol_15"], 6
+            )
         )
 
+        st.divider()
         st.subheader("Opening Snapshot · 9:15–9:19")
 
         try:
-            local_time = (
-                features["timestamp"]
-                .dt.tz_convert("Asia/Kolkata")
-            )
+            timestamps = features_1m["timestamp"]
+
+            if timestamps.dt.tz is not None:
+                local_time = timestamps.dt.tz_convert(
+                    "Asia/Kolkata"
+                )
+            else:
+                local_time = timestamps
+
             latest_day = local_time.dt.date.max()
 
-            day_data = features[
+            day_data = features_1m[
                 local_time.dt.date == latest_day
             ]
 
@@ -179,18 +277,22 @@ else:
             st.json(snapshot)
 
         except Exception as e:
-            st.info(f"Opening snapshot unavailable: {e}")
+            st.info(
+                f"Opening snapshot unavailable: {e}"
+            )
 
     except Exception as e:
-        st.error(f"Research calculation error: {e}")
+        st.error(
+            f"Research calculation error: {e}"
+        )
 
-    st.divider()
-    st.subheader("Research layers planned")
+st.divider()
 
-    st.write(
-        "Descriptive features → regime research → "
-        "calibrated probabilities → 15-minute point forecast "
-        "→ options valuation. Predictive layers will be activated "
-        "only after chronological out-of-sample validation."
-    )
-    
+st.subheader("Research layers planned")
+
+st.write(
+    "Descriptive features → regime research → "
+    "calibrated probabilities → 15-minute point forecast "
+    "→ options valuation. Predictive layers will be activated "
+    "only after chronological out-of-sample validation."
+)
