@@ -42,6 +42,10 @@ from orion920.phase2_model_improvement import (
     run_model_improvement,
 )
 
+from orion920.phase2_model_stability import (
+    analyze_model_stability,
+)
+
 
 # ==================================================
 # ORION-920 AQRM
