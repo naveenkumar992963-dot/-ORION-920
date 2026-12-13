@@ -38,6 +38,10 @@ from orion920.phase2_diagnostics import (
     run_model_diagnostics,
 )
 
+from orion920.phase2_model_improvement import (
+    run_model_improvement,
+)
+
 
 # ==================================================
 # ORION-920 AQRM
