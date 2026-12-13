@@ -734,7 +734,7 @@ try:
     # RESEARCH STATUS
     # --------------------------------------------------
 
-    st.dividar()
+    st.divider()
     st.subheader("Research Engine Status")
 
     st.write(
