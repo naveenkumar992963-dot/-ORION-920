@@ -35,7 +35,7 @@ from orion920.phase2_validation import (
 )
 
 from orion920.phase2_diagnostics import (
-    run_research_diagnostics,
+    run_model_diagnostics,
 )
 
 
