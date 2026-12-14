@@ -6,9 +6,8 @@ import pandas as pd
 
 
 # =========================================================
-# ORION-920 | PHASE 2.4
-# SIGNAL FEATURE RESEARCH & VALIDATION
-# Research only - no live trading signals
+# ORION-920 | PHASE 3.1
+# FEATURE & TARGET ALIGNMENT
 # =========================================================
 
 TIMEFRAMES = [1, 3, 5]
@@ -38,9 +37,7 @@ REQUIRED_OUTCOME_COLUMNS = [
 ]
 
 
-def _clean_timestamps(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize timestamps to Asia/Kolkata."""
-
+def _clean_timestamps(df):
     data = df.copy()
 
     if "timestamp" not in data.columns:
@@ -62,29 +59,75 @@ def _clean_timestamps(df: pd.DataFrame) -> pd.DataFrame:
 
     data["timestamp"] = timestamps
 
-    data = data.dropna(
+    return data.dropna(
         subset=["timestamp"]
     )
 
-    return data
 
-
-def prepare_feature_data(df: pd.DataFrame) -> pd.DataFrame:
-    """Clean feature-engine output."""
+def prepare_feature_data(df, timeframe):
+    """Validate timeframe-specific feature data."""
 
     if df is None or df.empty:
         return pd.DataFrame()
 
+    if timeframe not in TIMEFRAMES:
+        raise ValueError("Unsupported feature timeframe.")
+
     data = _clean_timestamps(df)
+
+    if "feature_available_at" not in data.columns:
+        raise ValueError(
+            "feature_available_at missing. "
+            "Update phase2_research.py first."
+        )
+
+    available = pd.to_datetime(
+        data["feature_available_at"],
+        errors="coerce"
+    )
+
+    if available.dt.tz is None:
+        available = available.dt.tz_localize(
+            "Asia/Kolkata"
+        )
+    else:
+        available = available.dt.tz_convert(
+            "Asia/Kolkata"
+        )
+
+    data["feature_available_at"] = available
+
+    data = data.dropna(
+        subset=[
+            "timestamp",
+            "feature_available_at"
+        ]
+    ).copy()
+
+    expected_available = (
+        data["timestamp"]
+        + pd.Timedelta(minutes=timeframe)
+    )
+
+    mismatch = (
+        data["feature_available_at"]
+        != expected_available
+    )
+
+    if mismatch.any():
+        raise ValueError(
+            f"{timeframe}m feature availability mismatch: "
+            f"{int(mismatch.sum())} rows."
+        )
 
     data = data.sort_values(
         "timestamp"
     )
 
-    data = data.drop_duplicates(
-        subset=["timestamp"],
-        keep="last"
-    )
+    if data["timestamp"].duplicated().any():
+        raise ValueError(
+            f"Duplicate {timeframe}m feature timestamps found."
+        )
 
     for column in RESEARCH_FEATURES:
         if column in data.columns:
@@ -96,8 +139,8 @@ def prepare_feature_data(df: pd.DataFrame) -> pd.DataFrame:
     return data.reset_index(drop=True)
 
 
-def prepare_outcome_data(df: pd.DataFrame) -> pd.DataFrame:
-    """Clean historical backtest outcomes."""
+def prepare_outcome_data(df):
+    """Clean and validate future outcome data."""
 
     if df is None or df.empty:
         return pd.DataFrame()
@@ -115,32 +158,21 @@ def prepare_outcome_data(df: pd.DataFrame) -> pd.DataFrame:
 
     data = _clean_timestamps(df)
 
-    data["timeframe_minutes"] = pd.to_numeric(
-        data["timeframe_minutes"],
-        errors="coerce"
-    )
-
-    data["horizon_minutes"] = pd.to_numeric(
-        data["horizon_minutes"],
-        errors="coerce"
-    )
-
-    data["future_points"] = pd.to_numeric(
-        data["future_points"],
-        errors="coerce"
-    )
+    for column in [
+        "timeframe_minutes",
+        "horizon_minutes",
+        "future_points",
+    ]:
+        data[column] = pd.to_numeric(
+            data[column],
+            errors="coerce"
+        )
 
     data["outcome"] = (
         data["outcome"]
         .astype(str)
         .str.upper()
     )
-
-    data = data[
-        data["timeframe_minutes"].isin(TIMEFRAMES)
-        & data["horizon_minutes"].isin(HORIZONS)
-        & data["outcome"].isin(["UP", "DOWN", "FLAT"])
-    ].copy()
 
     data = data.dropna(
         subset=[
@@ -151,14 +183,27 @@ def prepare_outcome_data(df: pd.DataFrame) -> pd.DataFrame:
         ]
     )
 
+    data = data[
+        data["timeframe_minutes"].isin(TIMEFRAMES)
+        & data["horizon_minutes"].isin(HORIZONS)
+        & data["outcome"].isin(
+            ["UP", "DOWN", "FLAT"]
+        )
+    ].copy()
+
+    data["timeframe_minutes"] = (
+        data["timeframe_minutes"].astype(int)
+    )
+
+    data["horizon_minutes"] = (
+        data["horizon_minutes"].astype(int)
+    )
+
     return data.reset_index(drop=True)
 
 
-def _feature_bucket(series: pd.Series) -> pd.Series:
-    """
-    Create descriptive feature groups.
-    These are exploratory buckets, not trading signals.
-    """
+def _feature_bucket(series):
+    """Create descriptive research buckets."""
 
     values = pd.to_numeric(
         series,
@@ -175,9 +220,7 @@ def _feature_bucket(series: pd.Series) -> pd.Series:
     if len(valid) < 3:
         return result
 
-    unique_count = valid.nunique()
-
-    if unique_count < 3:
+    if valid.nunique() < 3:
         result.loc[valid.index] = (
             valid.astype(str)
         )
@@ -187,11 +230,7 @@ def _feature_bucket(series: pd.Series) -> pd.Series:
         buckets = pd.qcut(
             valid,
             q=3,
-            labels=[
-                "LOW",
-                "MIDDLE",
-                "HIGH"
-            ],
+            labels=["LOW", "MIDDLE", "HIGH"],
             duplicates="drop"
         )
 
@@ -206,21 +245,22 @@ def _feature_bucket(series: pd.Series) -> pd.Series:
 
 
 def build_feature_outcome_dataset(
-    feature_frames: dict,
-    outcomes: pd.DataFrame
-) -> pd.DataFrame:
+    feature_frames,
+    outcomes
+):
     """
-    Join timeframe-specific features with future outcomes.
+    Join features and outcomes using exact candle timestamps.
 
-    feature_frames example:
-    {
-        1: features_1m,
-        3: features_3m,
-        5: features_5m
-    }
+    feature_available_at records when the completed
+    candle's features became available.
 
-    Matching uses exact candle timestamps.
+    It does not represent an executable order timestamp.
     """
+
+    if not isinstance(feature_frames, dict):
+        raise TypeError(
+            "feature_frames must be a timeframe dictionary."
+        )
 
     clean_outcomes = prepare_outcome_data(
         outcomes
@@ -233,19 +273,15 @@ def build_feature_outcome_dataset(
 
     for timeframe in TIMEFRAMES:
 
-        feature_df = feature_frames.get(
-            timeframe
-        )
+        feature_df = feature_frames.get(timeframe)
 
         if feature_df is None or feature_df.empty:
             continue
 
         features = prepare_feature_data(
-            feature_df
+            feature_df,
+            timeframe
         )
-
-        if features.empty:
-            continue
 
         available_features = [
             column
@@ -257,7 +293,10 @@ def build_feature_outcome_dataset(
             continue
 
         selected = features[
-            ["timestamp"] + available_features
+            [
+                "timestamp",
+                "feature_available_at",
+            ] + available_features
         ].copy()
 
         timeframe_outcomes = clean_outcomes[
@@ -276,28 +315,45 @@ def build_feature_outcome_dataset(
         )
 
         if not merged.empty:
+
+            if (
+                merged["feature_available_at"]
+                <= merged["timestamp"]
+            ).any():
+                raise ValueError(
+                    "Feature availability must be after "
+                    "the candle start timestamp."
+                )
+
+            merged["feature_timeframe_minutes"] = (
+                timeframe
+            )
+
             joined_frames.append(merged)
 
     if not joined_frames:
         return pd.DataFrame()
 
-    return pd.concat(
+    result = pd.concat(
         joined_frames,
         ignore_index=True
     )
 
+    return result.sort_values(
+        [
+            "timestamp",
+            "timeframe_minutes",
+            "horizon_minutes",
+        ]
+    ).reset_index(drop=True)
+
 
 def analyze_signal_features(
-    feature_frames: dict,
-    outcomes: pd.DataFrame,
-    min_observations: int = 30
-) -> pd.DataFrame:
-    """
-    Measure historical outcomes across feature buckets.
-
-    This is descriptive research only.
-    It does not calculate predictive probabilities.
-    """
+    feature_frames,
+    outcomes,
+    min_observations=30
+):
+    """Descriptive feature research only."""
 
     dataset = build_feature_outcome_dataset(
         feature_frames,
@@ -314,20 +370,14 @@ def analyze_signal_features(
         timeframe_data = dataset[
             dataset["timeframe_minutes"]
             == timeframe
-        ].copy()
-
-        if timeframe_data.empty:
-            continue
+        ]
 
         for horizon in HORIZONS:
 
             horizon_data = timeframe_data[
                 timeframe_data["horizon_minutes"]
                 == horizon
-            ].copy()
-
-            if horizon_data.empty:
-                continue
+            ]
 
             for feature in RESEARCH_FEATURES:
 
@@ -340,11 +390,9 @@ def analyze_signal_features(
                         "future_points",
                         feature,
                     ]
-                ].copy()
-
-                working = working.dropna(
+                ].dropna(
                     subset=[feature, "future_points"]
-                )
+                ).copy()
 
                 if len(working) < min_observations:
                     continue
@@ -359,30 +407,25 @@ def analyze_signal_features(
                     subset=["feature_bucket"]
                 )
 
-                if working.empty:
-                    continue
-
-                grouped = working.groupby(
+                for bucket, group in working.groupby(
                     "feature_bucket",
                     observed=True
-                )
-
-                for bucket, group in grouped:
+                ):
 
                     count = len(group)
 
                     if count < min_observations:
                         continue
 
-                    up_count = int(
+                    up = int(
                         (group["outcome"] == "UP").sum()
                     )
 
-                    down_count = int(
+                    down = int(
                         (group["outcome"] == "DOWN").sum()
                     )
 
-                    flat_count = int(
+                    flat = int(
                         (group["outcome"] == "FLAT").sum()
                     )
 
@@ -392,18 +435,12 @@ def analyze_signal_features(
                         "feature": feature,
                         "feature_bucket": str(bucket),
                         "observations": count,
-                        "up_count": up_count,
-                        "down_count": down_count,
-                        "flat_count": flat_count,
-                        "up_percentage": (
-                            up_count / count * 100
-                        ),
-                        "down_percentage": (
-                            down_count / count * 100
-                        ),
-                        "flat_percentage": (
-                            flat_count / count * 100
-                        ),
+                        "up_count": up,
+                        "down_count": down,
+                        "flat_count": flat,
+                        "up_percentage": up / count * 100,
+                        "down_percentage": down / count * 100,
+                        "flat_percentage": flat / count * 100,
                         "average_future_points": (
                             group["future_points"].mean()
                         ),
@@ -412,32 +449,16 @@ def analyze_signal_features(
                         ),
                     })
 
-    if not results:
-        return pd.DataFrame()
-
-    return (
-        pd.DataFrame(results)
-        .sort_values(
-            [
-                "timeframe_minutes",
-                "horizon_minutes",
-                "feature",
-                "feature_bucket",
-            ]
-        )
-        .reset_index(drop=True)
-    )
+    return pd.DataFrame(results)
 
 
-def feature_research_summary(
-    research_results: pd.DataFrame
-) -> pd.DataFrame:
-    """Create a compact feature research summary."""
+def feature_research_summary(research_results):
+    """Create compact descriptive summary."""
 
     if research_results is None or research_results.empty:
         return pd.DataFrame()
 
-    summary = (
+    return (
         research_results.groupby(
             [
                 "timeframe_minutes",
@@ -447,18 +468,9 @@ def feature_research_summary(
             as_index=False
         )
         .agg(
-            total_observations=(
-                "observations",
-                "sum"
-            ),
-            average_up_percentage=(
-                "up_percentage",
-                "mean"
-            ),
-            average_down_percentage=(
-                "down_percentage",
-                "mean"
-            ),
+            total_observations=("observations", "sum"),
+            average_up_percentage=("up_percentage", "mean"),
+            average_down_percentage=("down_percentage", "mean"),
             average_future_points=(
                 "average_future_points",
                 "mean"
@@ -466,21 +478,18 @@ def feature_research_summary(
         )
     )
 
-    return summary
 
-
-def research_status() -> dict:
-    """Report the current research module status."""
-
+def research_status():
     return {
-        "phase": "2.4",
-        "module": "Signal Feature Research",
+        "phase": "3.1",
+        "module": "Feature and Target Alignment",
         "timeframes": TIMEFRAMES,
         "horizons": HORIZONS,
         "features": RESEARCH_FEATURES,
+        "feature_availability_tracked": True,
         "research_only": True,
         "live_signals_enabled": False,
         "automated_execution_enabled": False,
         "probabilities_calibrated": False,
-              }
-  
+    }
+    
