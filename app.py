@@ -1923,15 +1923,16 @@ try:
                 )
 
             
+                
                 # ==========================================
-                # PHASE 3.0 · DATA LEAKAGE AUDIT
+                # PHASE 3.1 · DATA ALIGNMENT AUDIT
                 # ==========================================
 
                 st.divider()
-                st.header("Phase 3.0 · Data Leakage Audit")
+                st.header("Phase 3.1 · Data Alignment Audit")
 
                 with st.spinner(
-                    "Running data integrity and leakage audit..."
+                    "Running feature timing and target alignment audit..."
                 ):
                     phase3_result = run_phase3_audit(
                         validation_feature_frames,
@@ -1961,7 +1962,7 @@ try:
 
                     warning_rows = audit_checks[
                         audit_checks["check"]
-                        == "Suspicious feature names"
+                        == "Suspicious feature-name scan"
                     ]
 
                     if not warning_rows.empty:
@@ -1987,29 +1988,14 @@ try:
                         use_container_width=True,
                         hide_index=True,
                     )
-                    
-                
-
-                if not audited_dataset.empty:
-
-                    st.write(
-                        f"Audited dataset rows: "
-                        f"{len(audited_dataset)}"
-                    )
-
-                    st.dataframe(
-                        audited_dataset.head(20),
-                        use_container_width=True,
-                        hide_index=True,
-                    )
 
                 st.warning(
-                    "Structural audit checks do not prove "
-                    "complete absence of data leakage. "
-                    "Manual feature and target alignment review "
-                    "is still required."
+                    "This audit checks feature timing, target alignment, "
+                    "and prediction structure. It does not prove complete "
+                    "absence of future-data leakage or establish a "
+                    "profitable trading strategy."
                 )
-
+                
                  
             st.info(
                 "Class weighting is an experiment. "
