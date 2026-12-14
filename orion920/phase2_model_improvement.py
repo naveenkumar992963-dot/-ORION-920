@@ -39,9 +39,7 @@ def _prepare_matrix(train_df, test_df):
     usable_features = []
 
     for col in features:
-        values = pd.to_numeric(
-            train_df[col], errors="coerce"
-        )
+        values = pd.to_numeric(train_df[col], errors="coerce")
         if values.notna().any():
             usable_features.append(col)
 
@@ -55,7 +53,7 @@ def _prepare_matrix(train_df, test_df):
         pd.to_numeric, errors="coerce"
     )
 
-    # Fit imputation and scaling only on training data.
+    # Fit imputation and scaling on training data only.
     medians = train_x.median().fillna(0)
 
     train_x = train_x.fillna(medians)
@@ -84,7 +82,6 @@ def _prepare_matrix(train_df, test_df):
 
 def _class_weights(y):
     counts = pd.Series(y).value_counts()
-
     total = len(y)
     weights = {}
 
@@ -134,10 +131,9 @@ def _fit_model(
     sample_weights = np.ones(n_samples)
 
     if use_class_weights:
-        class_weight_map = _class_weights(y)
-
+        weight_map = _class_weights(y)
         sample_weights = np.array([
-            class_weight_map[label] for label in y
+            weight_map[label] for label in y
         ], dtype=float)
 
     for _ in range(epochs):
@@ -169,6 +165,14 @@ def _metrics(actual, predicted):
     actual = np.asarray(actual)
     predicted = np.asarray(predicted)
 
+    if len(actual) == 0:
+        return {
+            "accuracy": 0.0,
+            "balanced_accuracy": 0.0,
+            "macro_f1": 0.0,
+            "macro_precision": 0.0,
+        }
+
     accuracy = float(np.mean(actual == predicted))
 
     recalls = []
@@ -190,46 +194,37 @@ def _metrics(actual, predicted):
 
         support = np.sum(actual == label)
 
-        if support > 0:
-            recall = tp / support
-            recalls.append(recall)
+        if support == 0:
+            continue
 
-            precision_denominator = tp + fp
+        recall = tp / support
+        precision = (
+            tp / (tp + fp) if (tp + fp) > 0 else 0.0
+        )
 
-            precision = (
-                tp / precision_denominator
-                if precision_denominator > 0
-                else 0.0
+        if precision + recall > 0:
+            f1 = (
+                2 * precision * recall
+                / (precision + recall)
             )
+        else:
+            f1 = 0.0
 
-            if precision + recall > 0:
-                f1 = (
-                    2 * precision * recall
-                    / (precision + recall)
-                )
-            else:
-                f1 = 0.0
-
-            precisions.append(precision)
-            f1_scores.append(f1)
-
-    balanced_accuracy = (
-        float(np.mean(recalls)) if recalls else 0.0
-    )
-
-    macro_f1 = (
-        float(np.mean(f1_scores)) if f1_scores else 0.0
-    )
-
-    macro_precision = (
-        float(np.mean(precisions)) if precisions else 0.0
-    )
+        recalls.append(recall)
+        precisions.append(precision)
+        f1_scores.append(f1)
 
     return {
         "accuracy": accuracy,
-        "balanced_accuracy": balanced_accuracy,
-        "macro_f1": macro_f1,
-        "macro_precision": macro_precision,
+        "balanced_accuracy": (
+            float(np.mean(recalls)) if recalls else 0.0
+        ),
+        "macro_f1": (
+            float(np.mean(f1_scores)) if f1_scores else 0.0
+        ),
+        "macro_precision": (
+            float(np.mean(precisions)) if precisions else 0.0
+        ),
     }
 
 
@@ -278,15 +273,20 @@ def run_model_improvement(
             dataset["feature_available_at"], errors="coerce"
         )
 
+        dataset["horizon_minutes"] = pd.to_numeric(
+            dataset["horizon_minutes"], errors="coerce"
+        )
+
         dataset = dataset.dropna(
             subset=[
                 "timestamp",
                 "feature_available_at",
                 "outcome",
+                "horizon_minutes",
             ]
         )
 
-        # Reject features that were not yet available.
+        # A feature is usable only after its candle has closed.
         dataset = dataset[
             dataset["feature_available_at"] > dataset["timestamp"]
         ].copy()
@@ -302,163 +302,166 @@ def run_model_improvement(
             dataset["feature_available_at"].dt.date
         )
 
-        session_dates = sorted(
-            dataset["session_date"].unique()
-        )
-
-        if len(session_dates) <= min_train_sessions:
-            continue
-
-        fold_number = 0
-
-        for test_start in range(
-            min_train_sessions,
-            len(session_dates),
-            test_sessions,
-        ):
-            train_dates = session_dates[:test_start]
-
-            test_dates = session_dates[
-                test_start:test_start + test_sessions
-            ]
-
-            if not test_dates:
-                continue
-
-            train_df = dataset[
-                dataset["session_date"].isin(train_dates)
+        # Train and evaluate each horizon independently.
+        for horizon in HORIZONS:
+            horizon_df = dataset[
+                dataset["horizon_minutes"] == horizon
             ].copy()
 
-            test_df = dataset[
-                dataset["session_date"].isin(test_dates)
-            ].copy()
-
-            if train_df.empty or test_df.empty:
+            if horizon_df.empty:
                 continue
 
-            if train_df["outcome"].nunique() < 2:
+            session_dates = sorted(
+                horizon_df["session_date"].unique()
+            )
+
+            if len(session_dates) <= min_train_sessions:
                 continue
 
-            try:
-                X_train, X_test, used_features = _prepare_matrix(
-                    train_df, test_df
-                )
+            fold_number = 0
 
-                y_train = train_df["outcome"].tolist()
-                y_test = test_df["outcome"].tolist()
+            for test_start in range(
+                min_train_sessions,
+                len(session_dates),
+                test_sessions,
+            ):
+                train_dates = session_dates[:test_start]
 
-                baseline_weights, baseline_bias = _fit_model(
-                    X_train,
-                    y_train,
-                    use_class_weights=False,
-                )
-
-                weighted_weights, weighted_bias = _fit_model(
-                    X_train,
-                    y_train,
-                    use_class_weights=True,
-                )
-
-                baseline_probabilities = _softmax(
-                    X_test @ baseline_weights + baseline_bias
-                )
-
-                weighted_probabilities = _softmax(
-                    X_test @ weighted_weights + weighted_bias
-                )
-
-            except Exception:
-                continue
-
-            fold_number += 1
-
-            model_outputs = [
-                (
-                    "BASELINE",
-                    baseline_probabilities,
-                ),
-                (
-                    "CLASS_WEIGHTED",
-                    weighted_probabilities,
-                ),
-            ]
-
-            for model_name, probabilities in model_outputs:
-                predicted_indices = np.argmax(
-                    probabilities, axis=1
-                )
-
-                predicted_labels = [
-                    CLASSES[index]
-                    for index in predicted_indices
+                test_dates = session_dates[
+                    test_start:test_start + test_sessions
                 ]
 
-                result_metrics = _metrics(
-                    y_test,
-                    predicted_labels,
-                )
+                if not test_dates:
+                    continue
 
-                fold_details.append({
-                    "timeframe_minutes": timeframe,
-                    "horizon_minutes": None,
-                    "model": model_name,
-                    "fold": fold_number,
-                    "train_sessions": len(train_dates),
-                    "test_sessions": len(test_dates),
-                    "train_samples": len(train_df),
-                    "test_samples": len(test_df),
-                    "observations": len(test_df),
-                    "accuracy": result_metrics["accuracy"],
-                    "balanced_accuracy": result_metrics[
-                        "balanced_accuracy"
-                    ],
-                    "macro_f1": result_metrics["macro_f1"],
-                    "macro_precision": result_metrics[
-                        "macro_precision"
-                    ],
-                    "features_used": ", ".join(used_features),
-                })
+                train_df = horizon_df[
+                    horizon_df["session_date"].isin(train_dates)
+                ].copy()
 
-                for index, (_, row) in enumerate(
-                    test_df.iterrows()
-                ):
-                    all_predictions.append({
-                        "timestamp": row["timestamp"],
-                        "feature_available_at": row[
-                            "feature_available_at"
-                        ],
-                        "prediction_time": row[
-                            "feature_available_at"
-                        ],
-                        "outcome": row["outcome"],
-                        "future_points": row.get(
-                            "future_points", np.nan
-                        ),
+                test_df = horizon_df[
+                    horizon_df["session_date"].isin(test_dates)
+                ].copy()
+
+                if train_df.empty or test_df.empty:
+                    continue
+
+                if train_df["outcome"].nunique() < 2:
+                    continue
+
+                try:
+                    X_train, X_test, used_features = (
+                        _prepare_matrix(train_df, test_df)
+                    )
+
+                    y_train = train_df["outcome"].tolist()
+                    y_test = test_df["outcome"].tolist()
+
+                    baseline_weights, baseline_bias = _fit_model(
+                        X_train,
+                        y_train,
+                        use_class_weights=False,
+                    )
+
+                    weighted_weights, weighted_bias = _fit_model(
+                        X_train,
+                        y_train,
+                        use_class_weights=True,
+                    )
+
+                    baseline_probabilities = _softmax(
+                        X_test @ baseline_weights + baseline_bias
+                    )
+
+                    weighted_probabilities = _softmax(
+                        X_test @ weighted_weights + weighted_bias
+                    )
+
+                except Exception:
+                    continue
+
+                fold_number += 1
+
+                model_outputs = [
+                    ("BASELINE", baseline_probabilities),
+                    ("CLASS_WEIGHTED", weighted_probabilities),
+                ]
+
+                for model_name, probabilities in model_outputs:
+                    predicted_indices = np.argmax(
+                        probabilities, axis=1
+                    )
+
+                    predicted_labels = [
+                        CLASSES[index]
+                        for index in predicted_indices
+                    ]
+
+                    result_metrics = _metrics(
+                        y_test,
+                        predicted_labels,
+                    )
+
+                    fold_details.append({
                         "timeframe_minutes": timeframe,
-                        "horizon_minutes": row[
-                            "horizon_minutes"
-                        ],
+                        "horizon_minutes": horizon,
                         "model": model_name,
                         "fold": fold_number,
-                        "predicted_outcome": predicted_labels[index],
-                        "probability_down": float(
-                            probabilities[index, 0]
-                        ),
-                        "probability_flat": float(
-                            probabilities[index, 1]
-                        ),
-                        "probability_up": float(
-                            probabilities[index, 2]
-                        ),
-                        "probabilities": probabilities[
-                            index
-                        ].tolist(),
+                        "train_sessions": len(train_dates),
+                        "test_sessions": len(test_dates),
+                        "train_samples": len(train_df),
+                        "test_samples": len(test_df),
+                        "observations": len(test_df),
+                        "accuracy": result_metrics["accuracy"],
+                        "balanced_accuracy": result_metrics[
+                            "balanced_accuracy"
+                        ],
+                        "macro_f1": result_metrics["macro_f1"],
+                        "macro_precision": result_metrics[
+                            "macro_precision"
+                        ],
+                        "features_used": ", ".join(used_features),
                     })
+
+                    for index, (_, row) in enumerate(
+                        test_df.iterrows()
+                    ):
+                        all_predictions.append({
+                            "timestamp": row["timestamp"],
+                            "feature_available_at": row[
+                                "feature_available_at"
+                            ],
+                            "prediction_time": row[
+                                "feature_available_at"
+                            ],
+                            "outcome": row["outcome"],
+                            "future_points": row.get(
+                                "future_points", np.nan
+                            ),
+                            "timeframe_minutes": timeframe,
+                            "horizon_minutes": horizon,
+                            "model": model_name,
+                            "fold": fold_number,
+                            "predicted_outcome": predicted_labels[index],
+                            "probability_down": float(
+                                probabilities[index, 0]
+                            ),
+                            "probability_flat": float(
+                                probabilities[index, 1]
+                            ),
+                            "probability_up": float(
+                                probabilities[index, 2]
+                            ),
+                            "probabilities": probabilities[
+                                index
+                            ].tolist(),
+                        })
 
     predictions = pd.DataFrame(all_predictions)
     folds = pd.DataFrame(fold_details)
 
-    if not predictions.empty:
+    if predictions.empty:
+        summary = pd.DataFrame()
+    else:
         summary_rows = []
 
         for (
@@ -493,72 +496,6 @@ def run_model_improvement(
             })
 
         summary = pd.DataFrame(summary_rows)
-
-    else:
-        summary = pd.DataFrame()
-
-    if not folds.empty:
-        # Keep a separate audit row for each timeframe,
-        # horizon and model combination.
-        expanded_folds = []
-
-        for timeframe in TIMEFRAMES:
-            timeframe_predictions = predictions[
-                predictions["timeframe_minutes"] == timeframe
-            ] if not predictions.empty else pd.DataFrame()
-
-            if timeframe_predictions.empty:
-                continue
-
-            for horizon in sorted(
-                timeframe_predictions["horizon_minutes"].dropna().unique()
-            ):
-                for model_name in ["BASELINE", "CLASS_WEIGHTED"]:
-                    group = timeframe_predictions[
-                        (timeframe_predictions["horizon_minutes"] == horizon)
-                        & (timeframe_predictions["model"] == model_name)
-                    ]
-
-                    if group.empty:
-                        continue
-
-                    for fold, fold_group in group.groupby("fold"):
-                        result_metrics = _metrics(
-                            fold_group["outcome"].tolist(),
-                            fold_group["predicted_outcome"].tolist(),
-                        )
-
-                        base = folds[
-                            (folds["timeframe_minutes"] == timeframe)
-                            & (folds["model"] == model_name)
-                            & (folds["fold"] == fold)
-                        ]
-
-                        if base.empty:
-                            continue
-
-                        base_row = base.iloc[0].to_dict()
-                        base_row.update({
-                            "horizon_minutes": horizon,
-                            "train_samples": len(
-                                dataset_for_count := fold_group
-                            ) if False else base_row["train_samples"],
-                            "test_samples": len(fold_group),
-                            "observations": len(fold_group),
-                            "accuracy": result_metrics["accuracy"],
-                            "balanced_accuracy": result_metrics[
-                                "balanced_accuracy"
-                            ],
-                            "macro_f1": result_metrics["macro_f1"],
-                            "macro_precision": result_metrics[
-                                "macro_precision"
-                            ],
-                        })
-
-                        expanded_folds.append(base_row)
-
-        if expanded_folds:
-            folds = pd.DataFrame(expanded_folds)
 
     return {
         "summary": summary,
