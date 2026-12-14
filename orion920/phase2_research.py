@@ -4,11 +4,12 @@ import pandas as pd
 
 
 # ==================================================
-# ORION-920 · PHASE 2.3
-# Session-safe and gap-aware feature engine
+# ORION-920 | PHASE 3.1
+# MINUTE-AWARE FEATURE ENGINE
 # ==================================================
 
 SUPPORTED_INTERVALS = (1, 3, 5)
+MARKET_TIMEZONE = "Asia/Kolkata"
 
 
 def _prepare(df):
@@ -40,10 +41,21 @@ def _prepare(df):
             + ", ".join(missing)
         )
 
-    data["timestamp"] = pd.to_datetime(
+    timestamps = pd.to_datetime(
         data["timestamp"],
         errors="coerce"
     )
+
+    if timestamps.dt.tz is None:
+        timestamps = timestamps.dt.tz_localize(
+            MARKET_TIMEZONE
+        )
+    else:
+        timestamps = timestamps.dt.tz_convert(
+            MARKET_TIMEZONE
+        )
+
+    data["timestamp"] = timestamps
 
     for col in [
         "open", "high", "low",
@@ -65,27 +77,25 @@ def _prepare(df):
         ]
     )
 
-    # Remove invalid OHLC rows.
-    valid_ohlc = (
-        (data["high"] >= data["low"])
+    valid = (
+        (data["open"] > 0)
+        & (data["high"] >= data["low"])
         & (data["high"] >= data["open"])
         & (data["high"] >= data["close"])
         & (data["low"] <= data["open"])
         & (data["low"] <= data["close"])
-        & (data["open"] > 0)
-        & (data["high"] > 0)
-        & (data["low"] > 0)
-        & (data["close"] > 0)
     )
 
-    data = data.loc[valid_ohlc].copy()
+    data = data.loc[valid].copy()
 
-    # Negative volume is invalid.
     data.loc[
-        data["volume"] < 0, "volume"
+        data["volume"] < 0,
+        "volume"
     ] = np.nan
 
-    data = data.sort_values("timestamp")
+    data = data.sort_values(
+        "timestamp"
+    )
 
     data = data.drop_duplicates(
         subset=["timestamp"],
@@ -96,37 +106,33 @@ def _prepare(df):
 
 
 def _local_timestamps(timestamp):
-    """Convert timestamps to Asia/Kolkata."""
+    """Convert timestamps to Indian market timezone."""
 
     if timestamp.dt.tz is None:
         return timestamp.dt.tz_localize(
-            "Asia/Kolkata"
+            MARKET_TIMEZONE
         )
 
     return timestamp.dt.tz_convert(
-        "Asia/Kolkata"
+        MARKET_TIMEZONE
     )
 
 
 def _session_dates(timestamp):
-    """Return Indian-market session dates."""
-
-    local = _local_timestamps(timestamp)
-    return local.dt.date
+    return _local_timestamps(
+        timestamp
+    ).dt.date
 
 
 def _infer_interval(data):
-    """
-    Infer the most common candle interval.
-    Supported intervals: 1, 3 and 5 minutes.
-    """
+    """Infer most common intraday interval."""
 
     if len(data) < 2:
         return 1
 
-    timestamps = data["timestamp"]
-
-    local = _local_timestamps(timestamps)
+    local = _local_timestamps(
+        data["timestamp"]
+    )
 
     differences = (
         local.groupby(local.dt.date)
@@ -134,18 +140,16 @@ def _infer_interval(data):
         .dropna()
     )
 
-    minute_differences = (
+    minutes = (
         differences.dt.total_seconds() / 60
     )
 
-    minute_differences = minute_differences[
-        minute_differences > 0
-    ]
+    minutes = minutes[minutes > 0]
 
-    if minute_differences.empty:
+    if minutes.empty:
         return 1
 
-    mode = minute_differences.mode()
+    mode = minutes.mode()
 
     if mode.empty:
         return 1
@@ -153,22 +157,19 @@ def _infer_interval(data):
     inferred = int(round(float(mode.iloc[0])))
 
     if inferred not in SUPPORTED_INTERVALS:
-        return 1
+        raise ValueError(
+            "Unable to infer supported candle interval."
+        )
 
     return inferred
 
 
 def _add_segment_id(data, interval_minutes):
-    """
-    Create a new segment when:
-    - Trading date changes
-    - A candle is missing
-    - Time interval is irregular
+    """Prevent rolling calculations across gaps and sessions."""
 
-    Rolling indicators must not cross segments.
-    """
-
-    local = _local_timestamps(data["timestamp"])
+    local = _local_timestamps(
+        data["timestamp"]
+    )
 
     difference = local.diff()
 
@@ -186,22 +187,54 @@ def _add_segment_id(data, interval_minutes):
         new_session | broken_interval
     )
 
-    if len(new_segment) > 0:
+    if len(new_segment):
         new_segment.iloc[0] = True
 
     return new_segment.cumsum()
 
 
+def _bars_for_minutes(minutes, interval):
+    """
+    Return exact bar count for a minute lookback.
+    Non-divisible windows are not approximated.
+    """
+
+    if minutes % interval != 0:
+        return None
+
+    return minutes // interval
+
+
+def _rolling_feature(series, minutes, interval):
+    bars = _bars_for_minutes(
+        minutes,
+        interval
+    )
+
+    if bars is None or bars < 1:
+        return pd.Series(
+            np.nan,
+            index=series.index
+        )
+
+    return series.rolling(
+        window=bars,
+        min_periods=bars
+    ).mean()
+
+
 def add_features(df, interval_minutes=None):
     """
-    Calculate session-safe and gap-aware features.
+    Calculate minute-aware features.
 
-    interval_minutes:
-        1 = one-minute candles
-        3 = three-minute candles
-        5 = five-minute candles
+    Feature names represent actual minute windows.
+    A non-divisible window is returned as NaN.
 
-    If omitted, interval is inferred from timestamps.
+    timestamp:
+        Candle start time.
+
+    feature_available_at:
+        Candle completion time.
     """
 
     data = _prepare(df)
@@ -219,14 +252,19 @@ def add_features(df, interval_minutes=None):
 
     data = data.copy()
 
-    close = data["close"]
-
-    # --------------------------------------------------
-    # SESSION AND CONTINUITY GROUPS
-    # --------------------------------------------------
-
-    data["_session"] = _session_dates(
+    local = _local_timestamps(
         data["timestamp"]
+    )
+
+    data["feature_available_at"] = (
+        local
+        + pd.Timedelta(
+            minutes=interval_minutes
+        )
+    )
+
+    data["_session"] = (
+        local.dt.date
     )
 
     data["_segment"] = _add_segment_id(
@@ -238,108 +276,129 @@ def add_features(df, interval_minutes=None):
         "_segment"
     )["close"]
 
-    # --------------------------------------------------
-    # RETURNS
-    # --------------------------------------------------
+    # ------------------------------------------
+    # MINUTE-AWARE RETURNS
+    # ------------------------------------------
 
-    data["return_1m"] = grouped_close.transform(
-        lambda s: s.pct_change(
-            1,
-            fill_method=None
+    for minutes in [1, 3, 5]:
+
+        bars = _bars_for_minutes(
+            minutes,
+            interval_minutes
         )
-    )
 
-    data["return_3m"] = grouped_close.transform(
-        lambda s: s.pct_change(
-            3,
-            fill_method=None
-        )
-    )
+        column = f"return_{minutes}m"
 
-    data["return_5m"] = grouped_close.transform(
-        lambda s: s.pct_change(
-            5,
-            fill_method=None
-        )
-    )
+        if bars is None:
+            data[column] = np.nan
+        else:
+            data[column] = (
+                grouped_close.transform(
+                    lambda s: s.pct_change(
+                        bars,
+                        fill_method=None
+                    )
+                )
+            )
 
-    # --------------------------------------------------
+    # ------------------------------------------
     # MOMENTUM
-    # --------------------------------------------------
+    # ------------------------------------------
 
-    data["momentum_5"] = grouped_close.transform(
-        lambda s: s - s.shift(5)
-    )
+    for minutes in [5, 15]:
 
-    data["momentum_15"] = grouped_close.transform(
-        lambda s: s - s.shift(15)
-    )
+        bars = _bars_for_minutes(
+            minutes,
+            interval_minutes
+        )
 
-    # --------------------------------------------------
-    # MOVING AVERAGES
-    # --------------------------------------------------
+        column = f"momentum_{minutes}"
 
-    for period in [5, 15, 30]:
+        if bars is None:
+            data[column] = np.nan
+        else:
+            data[column] = (
+                grouped_close.transform(
+                    lambda s: s - s.shift(bars)
+                )
+            )
 
-        data[f"sma_{period}"] = (
-            grouped_close.transform(
-                lambda s: s.rolling(
-                    window=period,
-                    min_periods=period
-                ).mean()
+    # ------------------------------------------
+    # MINUTE-AWARE SMA
+    # ------------------------------------------
+
+    for minutes in [5, 15, 30]:
+
+        bars = _bars_for_minutes(
+            minutes,
+            interval_minutes
+        )
+
+        column = f"sma_{minutes}"
+
+        if bars is None:
+            data[column] = np.nan
+        else:
+            data[column] = (
+                grouped_close.transform(
+                    lambda s: s.rolling(
+                        window=bars,
+                        min_periods=bars
+                    ).mean()
+                )
+            )
+
+    # ------------------------------------------
+    # LOG RETURNS
+    # ------------------------------------------
+
+    data["_log_return"] = (
+        data.groupby("_segment")["close"]
+        .transform(
+            lambda s: np.log(
+                s / s.shift(1)
             )
         )
-
-    # --------------------------------------------------
-    # LOG RETURNS
-    # --------------------------------------------------
-
-    data["_log_return"] = data.groupby(
-        "_segment"
-    )["close"].transform(
-        lambda s: np.log(
-            s / s.shift(1)
-        )
     )
-
-    # --------------------------------------------------
-    # REALIZED VOLATILITY
-    # --------------------------------------------------
 
     grouped_log_return = data.groupby(
         "_segment"
     )["_log_return"]
 
-    data["realized_vol_5"] = (
-        grouped_log_return.transform(
-            lambda s: (
-                s.rolling(
-                    5,
-                    min_periods=5
-                ).std() * np.sqrt(5)
-            )
-        )
-    )
+    # ------------------------------------------
+    # REALIZED VOLATILITY
+    # ------------------------------------------
 
-    data["realized_vol_15"] = (
-        grouped_log_return.transform(
-            lambda s: (
-                s.rolling(
-                    15,
-                    min_periods=15
-                ).std() * np.sqrt(15)
-            )
-        )
-    )
+    for minutes in [5, 15]:
 
-    # --------------------------------------------------
+        bars = _bars_for_minutes(
+            minutes,
+            interval_minutes
+        )
+
+        column = f"realized_vol_{minutes}"
+
+        if bars is None or bars < 2:
+            data[column] = np.nan
+        else:
+            data[column] = (
+                grouped_log_return.transform(
+                    lambda s: (
+                        s.rolling(
+                            window=bars,
+                            min_periods=bars
+                        ).std()
+                        * np.sqrt(bars)
+                    )
+                )
+            )
+
+    # ------------------------------------------
     # VOLUME FEATURES
-    # --------------------------------------------------
+    # ------------------------------------------
 
-    volume = data["volume"]
-
-    valid_volume = volume.where(
-        volume > 0
+    valid_volume = data["volume"].where(
+        data["volume"] > 0
     )
 
     data["volume_available"] = (
@@ -371,9 +430,9 @@ def add_features(df, interval_minutes=None):
         / volume_std.replace(0, np.nan)
     )
 
-    # --------------------------------------------------
+    # ------------------------------------------
     # SESSION VWAP
-    # --------------------------------------------------
+    # ------------------------------------------
 
     typical_price = (
         data["high"]
@@ -410,10 +469,6 @@ def add_features(df, interval_minutes=None):
         - 1
     )
 
-    # --------------------------------------------------
-    # CLEAN INTERNAL COLUMNS
-    # --------------------------------------------------
-
     data = data.drop(
         columns=[
             "_session",
@@ -429,10 +484,10 @@ def add_features(df, interval_minutes=None):
 
 def resample_candles(df, minutes=3):
     """
-    Convert 1-minute candles into complete
-    1, 3 or 5-minute candles.
+    Build complete intraday candles.
 
-    Incomplete buckets are excluded.
+    Every expected minute timestamp must exist
+    inside each resampled bucket.
     """
 
     if minutes not in SUPPORTED_INTERVALS:
@@ -448,65 +503,85 @@ def resample_candles(df, minutes=3):
     if minutes == 1:
         return data
 
-    data = data.set_index("timestamp")
+    frames = []
 
-    rule = f"{minutes}min"
-
-    resample_args = {
-        "rule": rule,
-        "origin": "start_day",
-        "offset": "15min",
-        "label": "left",
-        "closed": "left"
-    }
-
-    # --------------------------------------------------
-    # OHLC AGGREGATION
-    # --------------------------------------------------
-
-    result = data.resample(
-        **resample_args
-    ).agg({
-        "open": "first",
-        "high": "max",
-        "low": "min",
-        "close": "last",
-        "volume": lambda s: s.sum(
-            min_count=1
-        )
-    })
-
-    # --------------------------------------------------
-    # COMPLETE BUCKET VALIDATION
-    # --------------------------------------------------
-
-    counts = (
-        data["close"]
-        .resample(**resample_args)
-        .count()
+    local = _local_timestamps(
+        data["timestamp"]
     )
 
-    result = result.loc[
-        counts == minutes
-    ].copy()
+    data["_session_date"] = local.dt.date
 
-    result = result.dropna(
-        subset=[
-            "open", "high",
-            "low", "close"
-        ]
+    for session_date, day in data.groupby(
+        "_session_date",
+        sort=True
+    ):
+
+        day = day.drop(
+            columns=["_session_date"]
+        ).set_index("timestamp")
+
+        args = {
+            "rule": f"{minutes}min",
+            "origin": "start_day",
+            "offset": "15min",
+            "label": "left",
+            "closed": "left"
+        }
+
+        result = day.resample(
+            **args
+        ).agg({
+            "open": "first",
+            "high": "max",
+            "low": "min",
+            "close": "last",
+            "volume": lambda s: s.sum(
+                min_count=1
+            )
+        })
+
+        complete_labels = []
+
+        for label in result.index:
+
+            expected = pd.date_range(
+                start=label,
+                periods=minutes,
+                freq="1min"
+            )
+
+            actual = day.index[
+                day.index.isin(expected)
+            ]
+
+            if (
+                len(actual) == minutes
+                and actual.equals(expected)
+            ):
+                complete_labels.append(label)
+
+        result = result.loc[
+            result.index.isin(complete_labels)
+        ].copy()
+
+        if not result.empty:
+            frames.append(
+                result.reset_index()
+            )
+
+    if not frames:
+        return pd.DataFrame()
+
+    output = pd.concat(
+        frames,
+        ignore_index=True
     )
 
-    result = result.reset_index()
-
-    return _prepare(result)
+    return _prepare(output)
 
 
 def opening_snapshot(day_data):
-    """
-    Validate and summarize exactly five opening candles:
-    09:15, 09:16, 09:17, 09:18 and 09:19 IST.
-    """
+    """Validate exactly five opening 1-minute candles."""
 
     data = _prepare(day_data)
 
@@ -531,10 +606,10 @@ def opening_snapshot(day_data):
 
     first_timestamp = pd.Timestamp(
         f"{trading_date} 09:15:00",
-        tz="Asia/Kolkata"
+        tz=MARKET_TIMEZONE
     )
 
-    expected_timestamps = pd.date_range(
+    expected = pd.date_range(
         start=first_timestamp,
         periods=5,
         freq="1min"
@@ -545,38 +620,29 @@ def opening_snapshot(day_data):
     )
 
     opening = data.loc[
-        local_data.isin(expected_timestamps)
+        local_data.isin(expected)
     ].copy()
 
-    opening = opening.sort_values(
-        "timestamp"
-    ).reset_index(drop=True)
-
-    actual_timestamps = list(
+    actual = list(
         _local_timestamps(
             opening["timestamp"]
         )
     )
 
-    expected_list = list(
-        expected_timestamps
-    )
-
     complete = (
-        len(actual_timestamps) == 5
-        and actual_timestamps == expected_list
+        len(actual) == 5
+        and actual == list(expected)
     )
 
     if not complete:
-
         return {
             "status": "Incomplete opening data",
-            "candles_found": int(len(opening)),
+            "candles_found": len(opening),
             "candles_required": 5,
             "missing_timestamps": [
                 str(ts)
-                for ts in expected_timestamps
-                if ts not in actual_timestamps
+                for ts in expected
+                if ts not in actual
             ]
         }
 
@@ -590,27 +656,13 @@ def opening_snapshot(day_data):
         and (volume_values > 0).all()
     )
 
-    total_volume = (
-        float(volume_values.sum())
-        if has_volume
-        else None
-    )
-
     return {
         "status": "Available",
         "candles": 5,
-        "open": round(
-            float(first["open"]), 2
-        ),
-        "high": round(
-            float(opening["high"].max()), 2
-        ),
-        "low": round(
-            float(opening["low"].min()), 2
-        ),
-        "last_close": round(
-            float(last["close"]), 2
-        ),
+        "open": round(float(first["open"]), 2),
+        "high": round(float(opening["high"].max()), 2),
+        "low": round(float(opening["low"].min()), 2),
+        "last_close": round(float(last["close"]), 2),
         "opening_range": round(
             float(
                 opening["high"].max()
@@ -619,17 +671,17 @@ def opening_snapshot(day_data):
             2
         ),
         "net_change": round(
-            float(
-                last["close"]
-                - first["open"]
-            ),
+            float(last["close"] - first["open"]),
             2
         ),
-        "volume": total_volume,
+        "volume": (
+            float(volume_values.sum())
+            if has_volume else None
+        ),
         "volume_status": (
             "Available"
             if has_volume
             else "Unavailable for this instrument"
         )
-    }
+        }
     
