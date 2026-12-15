@@ -2,12 +2,11 @@
 import numpy as np
 import pandas as pd
 
-from phase2_signal_research import (
+from .phase2_signal_research import (
     build_feature_outcome_dataset,
     TIMEFRAMES,
     HORIZONS,
 )
-
 
 CLASSES = ["DOWN", "FLAT", "UP"]
 
