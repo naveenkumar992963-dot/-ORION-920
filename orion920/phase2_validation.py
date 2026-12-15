@@ -217,9 +217,8 @@ def run_walk_forward_validation(
             continue
 
         dataset = build_feature_outcome_dataset(
-            feature_frames[timeframe],
-            outcomes,
-            timeframe,
+    {timeframe: feature_frames[timeframe]},
+    outcomes,
         )
 
         if dataset is None or dataset.empty:
