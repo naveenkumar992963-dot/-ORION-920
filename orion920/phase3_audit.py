@@ -139,9 +139,8 @@ def _build_audit_dataset(feature_frames, outcomes):
 
         try:
             current = build_feature_outcome_dataset(
-                feature_frames[timeframe],
-                outcomes,
-                timeframe,
+    {timeframe: feature_frames[timeframe]},
+    outcomes,
             )
 
             if current is not None and not current.empty:
