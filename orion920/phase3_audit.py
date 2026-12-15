@@ -356,7 +356,7 @@ def _audit_dataset(dataset):
         "forward",
     ]
 
-    feature_columns = [
+            feature_columns = [
         col for col in valid.columns
         if col not in [
             "timestamp",
@@ -365,11 +365,14 @@ def _audit_dataset(dataset):
             "horizon_minutes",
             "outcome",
             "future_points",
+            "future_return",
             "future_timestamp",
             "future_close",
             "audit_timeframe",
         ]
     ]
+        
+    
 
     suspicious_columns = [
         col for col in feature_columns
