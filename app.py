@@ -2140,7 +2140,88 @@ try:
                     "profitable trading edge or live-market readiness."
                 )
 
-            
+            # ============================================================
+# PHASE 3.3 - PROBABILITY CALIBRATION AUDIT
+# ============================================================
+
+st.divider()
+st.header("Phase 3.3 · Probability Calibration")
+
+try:
+    with st.spinner("Running probability calibration audit..."):
+        calibration_result = analyze_probability_calibration(
+            improvement_result
+        )
+
+    st.subheader("Calibration Audit Status")
+    st.write(calibration_result.get("status", "STATUS UNAVAILABLE"))
+    st.caption(
+        calibration_result.get(
+            "message",
+            "Probability calibration audit completed."
+        )
+    )
+
+    st.subheader("1. Probability Quality Summary")
+
+    calibration_summary = calibration_result.get("summary")
+
+    if calibration_summary is not None and not calibration_summary.empty:
+        st.dataframe(
+            calibration_summary,
+            use_container_width=True,
+            hide_index=True
+        )
+    else:
+        st.info("Calibration summary is not available.")
+
+    st.subheader("2. Reliability Analysis")
+
+    reliability_data = calibration_result.get("reliability")
+
+    if reliability_data is not None and not reliability_data.empty:
+        st.dataframe(
+            reliability_data,
+            use_container_width=True,
+            hide_index=True
+        )
+    else:
+        st.info("Reliability analysis is not available.")
+
+    st.subheader("3. Class-wise Reliability")
+
+    class_reliability = calibration_result.get("class_reliability")
+
+    if class_reliability is not None and not class_reliability.empty:
+        st.dataframe(
+            class_reliability,
+            use_container_width=True,
+            hide_index=True
+        )
+    else:
+        st.info("Class-wise reliability data is not available.")
+
+    st.subheader("4. Data Quality")
+
+    calibration_quality = calibration_result.get("quality")
+
+    if calibration_quality is not None:
+        st.json(calibration_quality)
+    else:
+        st.info("Calibration data quality details are unavailable.")
+
+    st.warning(
+        "Important: This phase audits probability reliability only. "
+        "No calibration model has been fitted or deployed. "
+        "These probabilities must not yet be treated as calibrated "
+        "trading probabilities."
+    )
+
+except Exception as e:
+    st.error("Phase 3.3 Probability Calibration failed.")
+    st.exception(e)
+
+    
             st.info(
                 "Class weighting is an experiment. "
                 "Only out-of-sample comparisons can establish "
