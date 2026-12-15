@@ -2208,7 +2208,87 @@ try:
                 st.error("Phase 3.3 Probability Calibration failed.")
                 st.exception(e)
                 
-    
+            
+            # ============================================================
+            # PHASE 3.4 - REGIME-WISE MODEL PERFORMANCE VALIDATION
+            # ============================================================
+
+            st.divider()
+            st.header("Phase 3.4 · Regime-wise Model Validation")
+
+            try:
+                with st.spinner("Analyzing model performance by market regime..."):
+                    regime_validation = analyze_regime_performance(
+                        improvement_result,
+                        regime_result,
+                    )
+
+                st.subheader("Regime Validation Status")
+                st.write(
+                    regime_validation.get(
+                        "status",
+                        "STATUS UNAVAILABLE",
+                    )
+                )
+                st.caption(
+                    regime_validation.get("message", "")
+                )
+
+                st.subheader("1. Regime-wise Performance")
+
+                regime_performance = regime_validation.get("summary")
+
+                if regime_performance is not None and not regime_performance.empty:
+                    st.dataframe(
+                        regime_performance,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Regime-wise performance is not available.")
+
+                st.subheader("2. Fold-wise Performance")
+
+                regime_fold_metrics = regime_validation.get("fold_metrics")
+
+                if regime_fold_metrics is not None and not regime_fold_metrics.empty:
+                    st.dataframe(
+                        regime_fold_metrics,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Fold-wise metrics are not available.")
+
+                st.subheader("3. Class-wise Performance")
+
+                regime_class_metrics = regime_validation.get("class_metrics")
+
+                if regime_class_metrics is not None and not regime_class_metrics.empty:
+                    st.dataframe(
+                        regime_class_metrics,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Class-wise metrics are not available.")
+
+                st.subheader("4. Regime Matching Quality")
+
+                st.json(
+                    regime_validation.get("quality", {})
+                )
+
+                st.warning(
+                    "Research-only: regime-wise historical performance "
+                    "does not prove future profitability or live trading readiness."
+                )
+
+            except Exception as e:
+                st.error("Regime-wise Model Validation failed.")
+                st.exception(e)
+
+            
             st.info(
                 "Class weighting is an experiment. "
                 "Only out-of-sample comparisons can establish "
