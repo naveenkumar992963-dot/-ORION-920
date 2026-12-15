@@ -107,6 +107,24 @@ def _class_weights(y):
     return weights
 
 
+def _training_majority_class(y):
+    counts = pd.Series(y).value_counts()
+
+    # Deterministic tie handling follows CLASSES order.
+    ordered_counts = counts.reindex(
+        CLASSES, fill_value=0
+    )
+
+    majority_class = ordered_counts.idxmax()
+    majority_count = int(ordered_counts[majority_class])
+
+    majority_share = (
+        majority_count / len(y) if len(y) else 0.0
+    )
+
+    return majority_class, float(majority_share)
+
+
 def _fit_model(
     X,
     y,
@@ -242,10 +260,10 @@ def run_model_improvement(
             continue
 
         dataset = build_feature_outcome_dataset(
-    {timeframe: feature_frames[timeframe]},
-    outcomes,
+            {timeframe: feature_frames[timeframe]},
+            outcomes,
         )
-        
+
         if dataset is None or dataset.empty:
             continue
 
@@ -355,6 +373,11 @@ def run_model_improvement(
                     y_train = train_df["outcome"].tolist()
                     y_test = test_df["outcome"].tolist()
 
+                    # Majority class is calculated from training data only.
+                    train_majority_class, train_majority_share = (
+                        _training_majority_class(y_train)
+                    )
+
                     baseline_weights, baseline_bias = _fit_model(
                         X_train,
                         y_train,
@@ -410,6 +433,8 @@ def run_model_improvement(
                         "train_samples": len(train_df),
                         "test_samples": len(test_df),
                         "observations": len(test_df),
+                        "train_majority_class": train_majority_class,
+                        "train_majority_share": train_majority_share,
                         "accuracy": result_metrics["accuracy"],
                         "balanced_accuracy": result_metrics[
                             "balanced_accuracy"
@@ -440,6 +465,8 @@ def run_model_improvement(
                             "horizon_minutes": horizon,
                             "model": model_name,
                             "fold": fold_number,
+                            "train_majority_class": train_majority_class,
+                            "train_majority_share": train_majority_share,
                             "predicted_outcome": predicted_labels[index],
                             "probability_down": float(
                                 probabilities[index, 0]
@@ -506,4 +533,5 @@ def run_model_improvement(
             else "INSUFFICIENT MODEL IMPROVEMENT DATA"
         ),
     }
+        
     
