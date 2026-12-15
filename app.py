@@ -2035,7 +2035,108 @@ try:
                     "profitable trading strategy."
                 )
                 
-                 
+            
+                # ==========================================
+                # PHASE 3.2 · ADVANCED VALIDATION
+                # ==========================================
+
+                st.divider()
+                st.header("Phase 3.2 · Advanced Validation")
+
+                with st.spinner(
+                    "Running advanced model validation..."
+                ):
+                    advanced_result = analyze_advanced_validation(
+                        improvement_result
+                    )
+
+                st.subheader("Advanced Validation Status")
+                st.write(advanced_result["status"])
+
+                st.caption(advanced_result["message"])
+
+                st.subheader("Validation Summary")
+                st.json(advanced_result["summary"])
+
+                st.subheader("Data Quality")
+                st.json(advanced_result["data_quality"])
+
+                st.subheader("Paired Model Comparison")
+
+                paired_comparison = advanced_result[
+                    "paired_comparison"
+                ]
+
+                if paired_comparison.empty:
+                    st.warning(
+                        "No paired BASELINE and CLASS_WEIGHTED "
+                        "folds available."
+                    )
+                else:
+                    st.dataframe(
+                        paired_comparison,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                st.subheader("Fold-wise Performance")
+
+                fold_metrics = advanced_result["fold_metrics"]
+
+                if fold_metrics.empty:
+                    st.warning("No fold metrics available.")
+                else:
+                    st.dataframe(
+                        fold_metrics,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                st.subheader("Temporal Stability")
+
+                temporal_analysis = advanced_result[
+                    "temporal_analysis"
+                ]
+
+                if temporal_analysis.empty:
+                    st.info(
+                        "Insufficient folds for temporal analysis."
+                    )
+                else:
+                    st.dataframe(
+                        temporal_analysis,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                st.subheader("Performance Uncertainty")
+
+                uncertainty = advanced_result["uncertainty"]
+
+                if uncertainty.empty:
+                    st.info(
+                        "Insufficient paired folds for uncertainty analysis."
+                    )
+                else:
+                    st.dataframe(
+                        uncertainty,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                st.subheader("Majority Class Baseline")
+
+                st.json(
+                    advanced_result["baseline_reference"]
+                )
+
+                st.warning(
+                    "Phase 3.2 is research-only. Fold comparisons "
+                    "and uncertainty intervals do not prove a "
+                    "profitable trading edge or live-market readiness."
+                )
+
+            
             st.info(
                 "Class weighting is an experiment. "
                 "Only out-of-sample comparisons can establish "
