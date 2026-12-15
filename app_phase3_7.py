@@ -1,0 +1,2630 @@
+
+import streamlit as st
+import pandas as pd
+import numpy as np
+from datetime import date, timedelta
+
+from orion920.storage import init_db, load_candles
+from orion920.upstox_history import download_history
+from orion920.config import NIFTY_INSTRUMENT_KEY
+from orion920.data_quality import validate_candles
+
+from orion920.phase2_research import (
+    add_features,
+    resample_candles,
+    opening_snapshot,
+)
+
+from orion920.phase2_integrity import (
+    prepare_backtest_dataset,
+)
+
+from orion920.phase2_backtest import (
+    calculate_future_outcomes,
+    summarize_backtest_outcomes,
+)
+
+from orion920.phase2_signal_research import (
+    analyze_signal_features,
+    feature_research_summary,
+    research_status,
+)
+
+from orion920.phase2_validation import (
+    run_walk_forward_validation,
+)
+
+from orion920.phase2_diagnostics import (
+    run_model_diagnostics,
+)
+
+from orion920.phase2_model_improvement import (
+    run_model_improvement,
+)
+
+from orion920.phase2_model_stability import (
+    analyze_model_stability,
+)
+
+from orion920.phase2_robustness import (
+    analyze_robustness,
+)
+
+from orion920.phase3_audit import (
+    run_phase3_audit,
+)
+
+from orion920.phase3_advanced_validation import (
+    analyze_advanced_validation,
+)
+
+from orion920.phase3_calibration import (
+    analyze_probability_calibration,
+)
+
+from orion920.phase3_regime import (
+    analyze_market_regimes,
+)
+
+from orion920.phase3_regime_validation import (
+    analyze_regime_performance,
+)
+
+from orion920.phase3_regime_stability import (
+    analyze_regime_stability,
+)
+
+from orion920.phase3_regime_generalization import (
+    analyze_regime_generalization,
+)
+
+from orion920.phase3_regime_drift import (
+    analyze_regime_drift,
+)
+
+
+# ==================================================
+# ORION-920 AQRM
+# PHASE 2.3
+# ==================================================
+
+st.set_page_config(
+    page_title="ORION-920 AQRM",
+    layout="wide"
+)
+
+st.title("ORION-920 · AQRM")
+
+st.caption(
+    "Phase 2.3 — Historical Research, Data Integrity "
+    "& Backtesting | Research Only | Manual Execution"
+)
+
+init_db()
+
+st.warning(
+    "Research system only. This dashboard does not provide "
+    "validated predictions, live CE/PE signals or automated orders."
+)
+
+
+# ==================================================
+# HELPERS
+# ==================================================
+
+def show_percent(value):
+    if value is None or pd.isna(value):
+        return "N/A"
+    return f"{value * 100:.4f}%"
+
+
+def show_number(value, decimals=2):
+    if value is None or pd.isna(value):
+        return "N/A"
+    return f"{value:.{decimals}f}"
+
+
+def get_exact_return(data, minutes):
+
+    result = {
+        "return": np.nan,
+        "start_time": None,
+        "end_time": None,
+        "start_close": np.nan,
+        "end_close": np.nan,
+        "points": np.nan,
+        "status": "Insufficient data"
+    }
+
+    if len(data) < 2:
+        return result
+
+    latest = data.iloc[-1]
+
+    end_time = latest["timestamp"]
+    start_time = end_time - pd.Timedelta(minutes=minutes)
+
+    result["start_time"] = start_time
+    result["end_time"] = end_time
+    result["end_close"] = float(latest["close"])
+
+    if start_time.date() != end_time.date():
+        result["status"] = "Different trading dates"
+        return result
+
+    matches = data[
+        data["timestamp"] == start_time
+    ]
+
+    if matches.empty:
+        result["status"] = "Exact earlier candle unavailable"
+        return result
+
+    start_close = float(matches.iloc[-1]["close"])
+    end_close = float(latest["close"])
+
+    result["start_close"] = start_close
+    result["points"] = end_close - start_close
+
+    if not np.isfinite(start_close) or start_close <= 0:
+        result["status"] = "Invalid starting price"
+        return result
+
+    result["return"] = end_close / start_close - 1
+    result["status"] = "Available"
+
+    return result
+
+
+def build_session_diagnostics(data):
+
+    expected_times = []
+
+    for hour in range(9, 16):
+        for minute in range(60):
+
+            current = hour * 60 + minute
+
+            if 9 * 60 + 15 <= current <= 15 * 60 + 29:
+                expected_times.append(
+                    f"{hour:02d}:{minute:02d}"
+                )
+
+    daily_rows = []
+    missing_rows = []
+
+    dates = sorted(
+        data["timestamp"].dt.date.unique()
+    )
+
+    for trading_date in dates:
+
+        day = data[
+            data["timestamp"].dt.date == trading_date
+        ].copy()
+
+        observed = set(
+            day["timestamp"].dt.strftime("%H:%M")
+        )
+
+        missing = [
+            value
+            for value in expected_times
+            if value not in observed
+        ]
+
+        first_time = day["timestamp"].min()
+        last_time = day["timestamp"].max()
+
+        starts_at_open = (
+            first_time.strftime("%H:%M") == "09:15"
+        )
+
+        reaches_close = (
+            last_time.strftime("%H:%M") == "15:29"
+        )
+
+        if starts_at_open and reaches_close:
+            boundary_status = "Full session boundaries present"
+        else:
+            boundary_status = "Partial session / boundary data unavailable"
+
+        daily_rows.append({
+            "Date": str(trading_date),
+            "Observed Candles": len(observed),
+            "Expected Candles": 375,
+            "Missing Candles": len(missing),
+            "First Candle": first_time.strftime("%H:%M"),
+            "Last Candle": last_time.strftime("%H:%M"),
+            "Boundary Status": boundary_status,
+            "Coverage %": round(
+                len(observed) / 375 * 100, 2
+            )
+        })
+
+        for missing_time in missing:
+
+            missing_rows.append({
+                "Date": str(trading_date),
+                "Missing Timestamp": (
+                    f"{trading_date} {missing_time}:00"
+                )
+            })
+
+    return (
+        pd.DataFrame(daily_rows),
+        pd.DataFrame(missing_rows)
+    )
+
+
+# ==================================================
+# SIDEBAR: HISTORICAL DATA IMPORT
+# ==================================================
+
+with st.sidebar:
+
+    st.subheader("Historical Import · Upstox V3")
+
+    start = st.date_input(
+        "From",
+        value=date.today() - timedelta(days=28)
+    )
+
+    end = st.date_input(
+        "To",
+        value=date.today() - timedelta(days=1)
+    )
+
+    if st.button(
+        "Download NIFTY 1-minute history",
+        type="primary"
+    ):
+
+        if start > end:
+
+            st.error("From date cannot be after To date.")
+
+        else:
+
+            try:
+
+                with st.spinner(
+                    "Downloading historical candles..."
+                ):
+
+                    n = download_history(start, end, 1)
+
+                st.success(
+                    f"Saved/updated {n} candles"
+                )
+
+                st.rerun()
+
+            except Exception as e:
+
+                st.error(
+                    f"{type(e).__name__}: {e}"
+                )
+
+
+# ==================================================
+# INSTRUMENT CONFIGURATION
+# ==================================================
+
+st.subheader("Instrument Configuration")
+
+st.code(
+    NIFTY_INSTRUMENT_KEY or "Not configured"
+)
+
+
+# ==================================================
+# LOAD DATA
+# ==================================================
+
+df = load_candles(10000)
+
+if df.empty:
+
+    st.info(
+        "Database is empty. Configure Upstox credentials "
+        "and import historical data."
+    )
+
+    st.stop()
+
+
+# ==================================================
+# DATA PREPARATION AND VALIDATION
+# ==================================================
+
+try:
+
+    df = df.copy()
+
+    raw_rows = len(df)
+
+    df["timestamp"] = pd.to_datetime(
+        df["timestamp"],
+        errors="coerce"
+    )
+
+    if df["timestamp"].dt.tz is None:
+
+        df["timestamp"] = df["timestamp"].dt.tz_localize(
+            "Asia/Kolkata"
+        )
+
+    else:
+
+        df["timestamp"] = df["timestamp"].dt.tz_convert(
+            "Asia/Kolkata"
+        )
+
+    for col in [
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume"
+    ]:
+
+        if col in df.columns:
+
+            df[col] = pd.to_numeric(
+                df[col],
+                errors="coerce"
+            )
+
+    invalid_timestamp_count = int(
+        df["timestamp"].isna().sum()
+    )
+
+    df = df.dropna(
+        subset=["timestamp"]
+    ).copy()
+
+    duplicate_count = int(
+        df.duplicated(
+            subset=["timestamp"]
+        ).sum()
+    )
+
+    df = df.drop_duplicates(
+        subset=["timestamp"],
+        keep="last"
+    ).copy()
+
+    required = [
+        "open",
+        "high",
+        "low",
+        "close"
+    ]
+
+    missing_price_values = int(
+        df[required].isna().any(axis=1).sum()
+    )
+
+    finite_mask = np.isfinite(
+        df[required].to_numpy(dtype=float)
+    ).all(axis=1)
+
+    positive_mask = (
+        (df["open"] > 0)
+        & (df["high"] > 0)
+        & (df["low"] > 0)
+        & (df["close"] > 0)
+    )
+
+    structure_mask = (
+        (df["high"] >= df["low"])
+        & (df["high"] >= df["open"])
+        & (df["high"] >= df["close"])
+        & (df["low"] <= df["open"])
+        & (df["low"] <= df["close"])
+    )
+
+    valid_ohlc_mask = (
+        finite_mask
+        & positive_mask.to_numpy()
+        & structure_mask.to_numpy()
+    )
+
+    invalid_ohlc_count = int(
+        (~valid_ohlc_mask).sum()
+    )
+
+    quality_issues = validate_candles(df)
+
+    df = df.loc[
+        valid_ohlc_mask
+    ].copy()
+
+    df = df.sort_values(
+        "timestamp"
+    ).reset_index(drop=True)
+
+    if df.empty:
+
+        st.error(
+            "No valid OHLC candles available."
+        )
+
+        st.stop()
+
+    st.divider()
+    st.header("Data Quality")
+
+    if quality_issues:
+
+        for issue in quality_issues:
+            st.warning(str(issue))
+
+    else:
+
+        st.success(
+            "Basic OHLC data-quality checks passed."
+        )
+
+    q1, q2, q3 = st.columns(3)
+
+    q1.metric(
+        "Raw Database Rows",
+        f"{raw_rows:,}"
+    )
+
+    q2.metric(
+        "Duplicate Timestamps Removed",
+        f"{duplicate_count:,}"
+    )
+
+    q3.metric(
+        "Invalid OHLC Rows Excluded",
+        f"{invalid_ohlc_count:,}"
+    )
+
+    st.metric(
+        "Invalid Timestamp Rows Excluded",
+        f"{invalid_timestamp_count:,}"
+    )
+
+    st.metric(
+        "Rows With Missing OHLC Values",
+        f"{missing_price_values:,}"
+    )
+
+
+    # ==================================================
+    # MARKET SESSION CLASSIFICATION
+    # ==================================================
+
+    st.divider()
+    st.header("Market Session Validation")
+
+    minute_of_day = (
+        df["timestamp"].dt.hour * 60
+        + df["timestamp"].dt.minute
+    )
+
+    weekday_mask = (
+        df["timestamp"].dt.weekday < 5
+    )
+
+    weekend_mask = ~weekday_mask
+
+    premarket_mask = (
+        weekday_mask
+        & (minute_of_day < 9 * 60 + 15)
+    )
+
+    postmarket_mask = (
+        weekday_mask
+        & (minute_of_day >= 15 * 60 + 30)
+    )
+
+    session_mask = (
+        weekday_mask
+        & (minute_of_day >= 9 * 60 + 15)
+        & (minute_of_day < 15 * 60 + 30)
+    )
+
+    valid_df = df.loc[
+        session_mask
+    ].copy()
+
+    excluded_df = df.loc[
+        ~session_mask
+    ].copy()
+
+    excluded_df["exclusion_reason"] = np.select(
+        [
+            weekend_mask.loc[excluded_df.index],
+            premarket_mask.loc[excluded_df.index],
+            postmarket_mask.loc[excluded_df.index]
+        ],
+        [
+            "Weekend",
+            "Pre-market",
+            "Post-market"
+        ],
+        default="Other invalid timestamp"
+    )
+
+    weekend_count = int(weekend_mask.sum())
+    premarket_count = int(premarket_mask.sum())
+    postmarket_count = int(postmarket_mask.sum())
+
+    other_count = (
+        len(df)
+        - len(valid_df)
+        - weekend_count
+        - premarket_count
+        - postmarket_count
+    )
+
+    a, b = st.columns(2)
+    c, d = st.columns(2)
+
+    a.metric(
+        "Valid Market Candles",
+        f"{len(valid_df):,}"
+    )
+
+    b.metric(
+        "Weekend Candles",
+        f"{weekend_count:,}"
+    )
+
+    c.metric(
+        "Pre-market Candles",
+        f"{premarket_count:,}"
+    )
+
+    d.metric(
+        "Post-market Candles",
+        f"{postmarket_count:,}"
+    )
+
+    st.metric(
+        "Other Invalid Timestamps",
+        f"{other_count:,}"
+    )
+
+    if not excluded_df.empty:
+
+        with st.expander("View excluded candles"):
+
+            st.dataframe(
+                excluded_df[
+                    [
+                        "timestamp",
+                        "open",
+                        "high",
+                        "low",
+                        "close",
+                        "exclusion_reason"
+                    ]
+                ].tail(200),
+                use_container_width=True,
+                hide_index=True
+            )
+
+    if valid_df.empty:
+
+        st.error(
+            "No candles found inside regular NSE market hours."
+        )
+
+        st.stop()
+
+    valid_df = valid_df.reset_index(drop=True)
+
+
+    # ==================================================
+    # HISTORICAL DATA SUMMARY
+    # ==================================================
+
+    st.divider()
+    st.subheader("Historical Data Summary")
+
+    h1, h2, h3 = st.columns(3)
+
+    h1.metric(
+        "Research Rows",
+        f"{len(valid_df):,}"
+    )
+
+    h2.metric(
+        "First Valid Candle",
+        str(valid_df["timestamp"].iloc[0])
+    )
+
+    h3.metric(
+        "Latest Valid Candle",
+        str(valid_df["timestamp"].iloc[-1])
+    )
+
+
+    # ==================================================
+    # PHASE 2.2: MISSING CANDLE VALIDATION
+    # ==================================================
+
+    st.divider()
+
+    st.header(
+        "Phase 2.2 · Missing Candle Validation"
+    )
+
+    daily_diagnostics, missing_timestamps = (
+        build_session_diagnostics(valid_df)
+    )
+
+    if daily_diagnostics.empty:
+
+        st.warning(
+            "No daily session data available."
+        )
+
+    else:
+
+        total_missing = int(
+            daily_diagnostics["Missing Candles"].sum()
+        )
+
+        full_boundary_days = int(
+            (
+                daily_diagnostics["Boundary Status"]
+                == "Full session boundaries present"
+            ).sum()
+        )
+
+        d1, d2, d3 = st.columns(3)
+
+        d1.metric(
+            "Dates With Data",
+            len(daily_diagnostics)
+        )
+
+        d2.metric(
+            "Missing Expected Candles",
+            f"{total_missing:,}"
+        )
+
+        d3.metric(
+            "Full-Boundary Sessions",
+            full_boundary_days
+        )
+
+        st.caption(
+            "Expected session timestamps: 09:15 to 15:29 inclusive "
+            "(375 one-minute candles). Missing timestamps are counted "
+            "for dates that contain at least one stored candle."
+        )
+
+        st.subheader("Daily Session Coverage")
+
+        st.dataframe(
+            daily_diagnostics,
+            use_container_width=True,
+            hide_index=True
+        )
+
+        if total_missing > 0:
+
+            st.warning(
+                f"{total_missing} expected candle timestamps "
+                "are absent from the loaded data."
+            )
+
+            with st.expander("View exact missing timestamps"):
+
+                st.dataframe(
+                    missing_timestamps.head(1000),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                if len(missing_timestamps) > 1000:
+
+                    st.caption(
+                        "Showing first 1,000 missing timestamps only."
+                    )
+
+        else:
+
+            st.success(
+                "No missing expected timestamps were found "
+                "on dates containing data."
+            )
+
+        partial_days = daily_diagnostics[
+            daily_diagnostics["Boundary Status"]
+            != "Full session boundaries present"
+        ]
+
+        if not partial_days.empty:
+
+            st.warning(
+                f"{len(partial_days)} dates do not contain both "
+                "the 09:15 opening and 15:29 closing boundary candles. "
+                "These dates may be partial or truncated."
+            )
+
+    time_diffs = (
+        valid_df.groupby(
+            valid_df["timestamp"].dt.date
+        )["timestamp"]
+        .diff()
+        .dropna()
+    )
+
+    gap_count = int(
+        (
+            time_diffs > pd.Timedelta(minutes=1)
+        ).sum()
+    )
+
+    g1, g2 = st.columns(2)
+
+    g1.metric(
+        "Gaps Greater Than 1 Minute",
+        gap_count
+    )
+
+    g2.metric(
+        "Largest Observed Gap",
+        str(time_diffs.max())
+        if not time_diffs.empty
+        else "N/A"
+    )
+
+    st.caption(
+        "Dates with no stored candles are not automatically "
+        "classified as missing because exchange holidays and "
+        "non-trading dates are not verified against an exchange calendar."
+    )
+
+
+    # ==================================================
+    # PHASE 2.3: BACKTEST DATASET INTEGRITY
+    # ==================================================
+
+    st.divider()
+
+    st.header(
+        "Phase 2.3 · Backtest Dataset Integrity"
+    )
+
+    st.caption(
+        "Complete sessions are separated from partial sessions. "
+        "Only complete sessions are selected for future backtesting."
+    )
+
+    integrity_result = prepare_backtest_dataset(
+        valid_df
+    )
+
+    counts = integrity_result["counts"]
+
+    backtest_data = integrity_result["backtest_data"]
+    partial_data = integrity_result["partial_data"]
+    session_summary = integrity_result["session_summary"]
+
+    p1, p2, p3 = st.columns(3)
+
+    p1.metric(
+        "Complete Sessions",
+        counts["complete_sessions"]
+    )
+
+    p2.metric(
+        "Partial Sessions",
+        counts["partial_sessions"]
+    )
+
+    p3.metric(
+        "Backtest Eligible Candles",
+        f'{counts["complete_rows"]:,}'
+    )
+
+    p4, p5 = st.columns(2)
+
+    p4.metric(
+        "Partial Session Candles",
+        f'{counts["partial_rows"]:,}'
+    )
+
+    p5.metric(
+        "Total Checked Candles",
+        f'{counts["total_rows"]:,}'
+    )
+
+    if not session_summary.empty:
+
+        st.subheader(
+            "Complete / Partial Session Report"
+        )
+
+        st.dataframe(
+            session_summary,
+            use_container_width=True,
+            hide_index=True
+        )
+
+    if not backtest_data.empty:
+
+        st.success(
+            f'{counts["complete_sessions"]} complete sessions '
+            "are available for future backtesting."
+        )
+
+    else:
+
+        st.warning(
+            "No complete trading sessions are currently "
+            "available for backtesting."
+        )
+
+    if not partial_data.empty:
+
+        with st.expander(
+            "View Partial Session Data"
+        ):
+
+            st.dataframe(
+                partial_data.tail(100),
+                use_container_width=True,
+                hide_index=True
+            )
+
+
+    # ==================================================
+    # PHASE 2.3: HISTORICAL BACKTEST OUTCOMES
+    # ==================================================
+
+    st.divider()
+
+    st.header(
+        "Phase 2.3 · Historical Backtesting"
+    )
+
+    st.caption(
+        "Measures actual future NIFTY price movement after "
+        "1M, 3M and 5M candles close. Uses complete sessions only."
+    )
+
+    if backtest_data.empty:
+
+        st.warning(
+            "Backtesting is unavailable because no complete "
+            "sessions are available."
+        )
+
+    else:
+
+        with st.spinner(
+            "Calculating historical future outcomes..."
+        ):
+
+            outcomes = calculate_future_outcomes(
+                backtest_data
+            )
+
+            outcome_summary = summarize_backtest_outcomes(
+                outcomes
+            )
+
+        if outcomes.empty or outcome_summary.empty:
+
+            st.warning(
+                "Not enough historical observations to calculate "
+                "backtest outcomes."
+            )
+
+        else:
+
+            st.success(
+                "Historical outcome calculations completed."
+            )
+
+            total_observations = len(outcomes)
+
+            available_observations = int(
+                (
+                    outcomes["outcome"] != "UNAVAILABLE"
+                ).sum()
+            )
+
+            unavailable_observations = (
+                total_observations - available_observations
+            )
+
+            b1, b2, b3 = st.columns(3)
+
+            b1.metric(
+                "Total Outcome Rows",
+                f"{total_observations:,}"
+            )
+
+            b2.metric(
+                "Available Outcomes",
+                f"{available_observations:,}"
+            )
+
+            b3.metric(
+                "Unavailable Outcomes",
+                f"{unavailable_observations:,}"
+            )
+
+            st.subheader(
+                "Timeframe and Horizon Summary"
+            )
+
+            display_summary = outcome_summary.rename(
+                columns={
+                    "timeframe_minutes": "Timeframe (min)",
+                    "horizon_minutes": "Future Horizon (min)",
+                    "observations": "Observations",
+                    "up_count": "UP Count",
+                    "down_count": "DOWN Count",
+                    "flat_count": "FLAT Count",
+                    "average_points": "Average Points",
+                    "median_points": "Median Points",
+                    "up_percentage": "UP %",
+                    "down_percentage": "DOWN %",
+                    "flat_percentage": "FLAT %"
+                }
+            )
+
+            st.dataframe(
+                display_summary.round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.subheader(
+                "Individual Timeframe Results"
+            )
+
+            selected_backtest_tf = st.selectbox(
+                "Select Backtest Timeframe",
+                [1, 3, 5],
+                format_func=lambda x: f"{x}-minute"
+            )
+
+            selected_outcomes = outcomes[
+                outcomes["timeframe_minutes"]
+                == selected_backtest_tf
+            ].copy()
+
+            if not selected_outcomes.empty:
+
+                st.dataframe(
+                    selected_outcomes[
+                        [
+                            "timestamp",
+                            "horizon_minutes",
+                            "close",
+                            "future_timestamp",
+                            "future_close",
+                            "future_points",
+                            "future_return",
+                            "outcome"
+                        ]
+                    ].tail(200),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+            st.caption(
+                "UP/DOWN/FLAT describes observed price movement only. "
+                "It is not a prediction signal, win rate or strategy accuracy."
+            )
+
+            with st.expander(
+                "View all historical outcome rows"
+            ):
+
+                st.dataframe(
+                    outcomes,
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+    
+    # ==================================================
+    # PHASE 2.4: SIGNAL FEATURE RESEARCH
+    # ==================================================
+
+    st.divider()
+    st.header("Phase 2.4 · Signal Feature Research")
+
+    st.caption(
+        "Historical analysis of indicator conditions "
+        "against future NIFTY price movements. Research only."
+    )
+
+    if backtest_data.empty:
+
+        st.warning(
+            "Feature research unavailable: no complete sessions."
+        )
+
+    else:
+
+        with st.spinner("Analyzing historical feature conditions..."):
+
+            research_feature_frames = {}
+
+            research_feature_frames[1] = add_features(
+                backtest_data,
+                interval_minutes=1
+            )
+
+            for research_tf in [3, 5]:
+
+                research_resampled = resample_candles(
+                    backtest_data,
+                    research_tf
+                )
+
+                research_feature_frames[research_tf] = add_features(
+                    research_resampled,
+                    interval_minutes=research_tf
+                )
+
+            research_outcomes = calculate_future_outcomes(
+                backtest_data
+            )
+
+            signal_results = analyze_signal_features(
+                research_feature_frames,
+                research_outcomes
+            )
+
+            signal_summary = feature_research_summary(
+                signal_results
+            )
+
+            phase_status = research_status()
+
+        st.subheader("Research Module Status")
+        st.json(phase_status)
+
+        if signal_results.empty:
+
+            st.warning(
+                "Not enough matched feature observations."
+            )
+
+        else:
+
+            st.success(
+                "Historical feature research completed."
+            )
+
+            st.metric(
+                "Feature Research Rows",
+                f"{len(signal_results):,}"
+            )
+
+            st.subheader("Feature Research Summary")
+
+            st.dataframe(
+                signal_summary.round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.subheader("Detailed Feature Conditions")
+
+            selected_research_tf = st.selectbox(
+                "Research timeframe",
+                [1, 3, 5],
+                format_func=lambda x: f"{x}-minute",
+                key="phase24_timeframe"
+            )
+
+            selected_research_horizon = st.selectbox(
+                "Future horizon",
+                [5, 10, 15],
+                format_func=lambda x: f"{x}-minute",
+                key="phase24_horizon"
+            )
+
+            filtered_research = signal_results[
+                (signal_results["timeframe_minutes"] == selected_research_tf)
+                & (signal_results["horizon_minutes"] == selected_research_horizon)
+            ]
+
+            st.dataframe(
+                filtered_research.round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.caption(
+                "These are historical descriptive percentages, "
+                "not calibrated probabilities or live trading signals."
+            )
+            
+        
+
+    # ==================================================
+    # PHASE 2 FEATURE ENGINE
+    # ==================================================
+
+    st.divider()
+
+    st.header(
+        "Phase 2.2 · Quantitative Research Engine"
+    )
+
+    features_1m = add_features(valid_df)
+
+    if features_1m.empty:
+
+        st.error(
+            "Feature engine returned no data."
+        )
+
+        st.stop()
+
+    features_1m = (
+        features_1m.sort_values("timestamp")
+        .reset_index(drop=True)
+    )
+
+    latest_1m = features_1m.iloc[-1]
+
+
+    # ==================================================
+    # MULTI-TIMEFRAME RETURNS
+    # ==================================================
+
+    r1 = get_exact_return(features_1m, 1)
+    r3 = get_exact_return(features_1m, 3)
+    r5 = get_exact_return(features_1m, 5)
+
+    st.subheader("Multi-Timeframe Returns")
+
+    c1, c2, c3, c4 = st.columns(4)
+
+    c1.metric(
+        "Latest Close",
+        show_number(latest_1m["close"])
+    )
+
+    c2.metric(
+        "1-Minute Return",
+        show_percent(r1["return"])
+    )
+
+    c3.metric(
+        "3-Minute Return",
+        show_percent(r3["return"])
+    )
+
+    c4.metric(
+        "5-Minute Return",
+        show_percent(r5["return"])
+    )
+
+    st.subheader(
+        "Return Calculation Diagnostics"
+    )
+
+    diagnostic_rows = []
+
+    for label, result in [
+        ("1 minute", r1),
+        ("3 minutes", r3),
+        ("5 minutes", r5)
+    ]:
+
+        diagnostic_rows.append({
+            "Timeframe": label,
+            "Start Time": result["start_time"],
+            "End Time": result["end_time"],
+            "Start Close": show_number(result["start_close"]),
+            "End Close": show_number(result["end_close"]),
+            "Point Change": show_number(result["points"]),
+            "Return": show_percent(result["return"]),
+            "Status": result["status"]
+        })
+
+    st.dataframe(
+        pd.DataFrame(diagnostic_rows),
+        use_container_width=True,
+        hide_index=True
+    )
+
+
+    # ==================================================
+    # TIMEFRAME RESEARCH
+    # ==================================================
+
+    st.divider()
+
+    st.subheader("Timeframe Research")
+
+    timeframe = st.selectbox(
+        "Select Research Timeframe",
+        [1, 3, 5],
+        format_func=lambda x: f"{x}-minute"
+    )
+
+    if timeframe == 1:
+
+        view = features_1m.copy()
+
+    else:
+
+        resampled = resample_candles(
+            valid_df,
+            timeframe
+        )
+
+        view = add_features(
+            resampled,
+            interval_minutes=timeframe
+        )
+
+    if view.empty:
+
+        st.warning(
+            "Not enough complete candles for this timeframe."
+        )
+
+        st.stop()
+
+    view = (
+        view.sort_values("timestamp")
+        .reset_index(drop=True)
+    )
+
+    latest = view.iloc[-1]
+
+    st.caption(
+        f"Selected timeframe: {timeframe}-minute"
+    )
+
+    st.dataframe(
+        view.tail(100),
+        use_container_width=True,
+        hide_index=True
+    )
+
+
+    # ==================================================
+    # INDICATORS
+    # ==================================================
+
+    st.divider()
+
+    st.subheader(
+        f"Research Indicators · {timeframe}-minute"
+    )
+
+    i1, i2, i3 = st.columns(3)
+
+    i1.metric(
+        "Session VWAP",
+        show_number(
+            latest.get("vwap_session", np.nan)
+        )
+    )
+
+    i2.metric(
+        "VWAP Deviation",
+        show_percent(
+            latest.get("vwap_deviation", np.nan)
+        )
+    )
+
+    i3.metric(
+        "Volume Z-score",
+        show_number(
+            latest.get("volume_z20", np.nan)
+        )
+    )
+
+    volume_available = latest.get(
+        "volume_available",
+        False
+    )
+
+    if pd.isna(volume_available):
+        volume_available = False
+
+    if not bool(volume_available):
+
+        st.info(
+            "Real traded volume is unavailable for this instrument. "
+            "VWAP and Volume Z-score are not reliable."
+        )
+
+
+    # ==================================================
+    # REALIZED VOLATILITY
+    # ==================================================
+
+    st.divider()
+
+    st.subheader("Realized Volatility")
+
+    v1, v2 = st.columns(2)
+
+    v1.metric(
+        "5-period Realized Volatility",
+        show_number(
+            latest.get("realized_vol_5", np.nan),
+            6
+        )
+    )
+
+    v2.metric(
+        "15-period Realized Volatility",
+        show_number(
+            latest.get("realized_vol_15", np.nan),
+            6
+        )
+    )
+
+
+    # ==================================================
+    # OPENING SNAPSHOT
+    # ==================================================
+
+    st.divider()
+
+    st.subheader(
+        "Opening Snapshot · 9:15–9:19"
+    )
+
+    try:
+
+        local_time = features_1m[
+            "timestamp"
+        ].dt.tz_convert("Asia/Kolkata")
+
+        latest_day = local_time.dt.date.max()
+
+        day_data = features_1m[
+            local_time.dt.date == latest_day
+        ].copy()
+
+        snapshot = opening_snapshot(day_data)
+
+        st.json(snapshot)
+
+    except Exception as e:
+
+        st.warning(
+            f"Opening snapshot unavailable: "
+            f"{type(e).__name__}: {e}"
+        )
+
+
+    # ==================================================
+    # RESEARCH STATUS
+    # ==================================================
+
+    st.divider()
+
+    st.subheader("Research Engine Status")
+
+    st.write(
+        "Phase 2.3 includes historical data integrity, "
+        "complete and partial session separation, "
+        "future outcome measurement, OHLC validation, "
+        "missing candle diagnostics, exact returns, "
+        "momentum and volatility analysis."
+    )
+
+    st.info(
+        "This is a historical research system, not a validated "
+        "prediction model. No calibrated probabilities, live "
+        "CE/PE signals or automated execution are enabled."
+    )
+
+
+    # ==================================================
+    # PHASE 2.5: WALK-FORWARD VALIDATION
+    # ==================================================
+
+    st.divider()
+    st.header("Phase 2.5 · Walk-Forward Validation")
+
+    st.caption(
+        "Chronological out-of-sample model validation. "
+        "Research only; not a live trading signal."
+    )
+
+    if backtest_data.empty:
+
+        st.warning(
+            "Validation unavailable: no complete sessions."
+        )
+
+    else:
+
+        with st.spinner(
+            "Running chronological walk-forward validation..."
+        ):
+
+            validation_feature_frames = {}
+
+            validation_feature_frames[1] = add_features(
+                backtest_data,
+                interval_minutes=1
+            )
+
+            for validation_tf in [3, 5]:
+
+                validation_resampled = resample_candles(
+                    backtest_data,
+                    validation_tf
+                )
+
+                validation_feature_frames[validation_tf] = (
+                    add_features(
+                        validation_resampled,
+                        interval_minutes=validation_tf
+                    )
+                )
+
+            validation_outcomes = calculate_future_outcomes(
+                backtest_data
+            )
+
+            validation_result = run_walk_forward_validation(
+                validation_feature_frames,
+                validation_outcomes,
+                min_train_sessions=10,
+                test_sessions=3
+            )
+
+        st.subheader("Validation Status")
+        st.write(validation_result["status"])
+
+        validation_summary = validation_result["summary"]
+
+        if validation_summary.empty:
+
+            st.warning(
+                "Insufficient historical sessions or matched "
+                "observations for validation."
+            )
+
+        else:
+
+            st.success(
+                "Walk-forward validation completed."
+            )
+
+            st.subheader("Out-of-Sample Performance")
+
+            st.dataframe(
+                validation_summary.drop(
+                    columns=["confusion_matrix"],
+                    errors="ignore"
+                ).round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.subheader("Fold Details")
+
+            st.dataframe(
+                validation_result["fold_details"].drop(
+                    columns=["confusion_matrix"],
+                    errors="ignore"
+                ).round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            
+            st.subheader("Confusion Matrices")
+
+            validation_predictions = validation_result[
+                "predictions"
+            ]
+
+            if validation_predictions.empty:
+                st.warning(
+                    "No out-of-sample predictions available."
+                )
+
+            else:
+                for (
+                    timeframe,
+                    horizon,
+                ), group in validation_predictions.groupby(
+                    [
+                        "timeframe_minutes",
+                        "horizon_minutes",
+                    ]
+                ):
+
+                    st.write(
+                        f"{int(timeframe)}-minute "
+                        f"Timeframe · "
+                        f"{int(horizon)}-minute Horizon"
+                    )
+
+                    confusion = pd.crosstab(
+                        group["outcome"],
+                        group["predicted_outcome"],
+                    ).reindex(
+                        index=["DOWN", "FLAT", "UP"],
+                        columns=["DOWN", "FLAT", "UP"],
+                        fill_value=0,
+                    )
+
+                    confusion.index = [
+                        "Actual DOWN",
+                        "Actual FLAT",
+                        "Actual UP",
+                    ]
+
+                    confusion.columns = [
+                        "Pred DOWN",
+                        "Pred FLAT",
+                        "Pred UP",
+                    ]
+
+                    st.dataframe(
+                        confusion,
+                        use_container_width=True,
+                    )
+
+            st.subheader("Out-of-Sample Predictions")
+
+            st.dataframe(
+                validation_predictions.round(4),
+                use_container_width=True,
+                hide_index=True,
+            )
+            
+
+            
+                        # ==========================================
+            # PHASE 2.5 · MODEL DIAGNOSTICS
+            # ==========================================
+
+            diagnostics = run_model_diagnostics(
+                validation_result["predictions"],
+                validation_result["fold_details"]
+            )
+
+            st.divider()
+            st.subheader("Model Diagnostics")
+
+            st.write(diagnostics["status"])
+
+            st.markdown("### Overall Diagnostic Metrics")
+
+            st.dataframe(
+                diagnostics["overall"].round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.markdown("### Class-wise Performance")
+
+            st.dataframe(
+                diagnostics["class_metrics"].round(4),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.markdown("### Prediction Bias")
+
+            st.dataframe(
+                diagnostics["prediction_bias"].round(2),
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.markdown("### Fold Performance Audit")
+
+            if not diagnostics["fold_audit"].empty:
+                st.dataframe(
+                    diagnostics["fold_audit"].drop(
+                        columns=["confusion_matrix"],
+                        errors="ignore"
+                    ).round(4),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+    
+            # ==========================================
+            # PHASE 2.6 · MODEL IMPROVEMENT COMPARISON
+            # ==========================================
+
+            st.divider()
+            st.header("Phase 2.6 · Model Improvement")
+
+            st.caption(
+                "Baseline vs Class-Weighted model. "
+                "Same chronological validation framework."
+            )
+
+            with st.spinner(
+                "Comparing baseline and class-weighted models..."
+            ):
+
+                improvement_result = run_model_improvement(
+                    validation_feature_frames,
+                    validation_outcomes,
+                    min_train_sessions=10,
+                    test_sessions=3
+                )
+
+            st.subheader("Improvement Status")
+            st.write(improvement_result["status"])
+
+            improvement_summary = improvement_result["summary"]
+
+            if improvement_summary.empty:
+
+                st.warning(
+                    "No sufficient data for model comparison."
+                )
+
+            else:
+
+                st.subheader("Model Performance Comparison")
+
+                st.dataframe(
+                    improvement_summary.drop(
+                        columns=["confusion_matrix"],
+                        errors="ignore"
+                    ).round(4),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.subheader("Model Comparison by Metric")
+
+                comparison = improvement_summary.pivot_table(
+                    index=[
+                        "timeframe_minutes",
+                        "horizon_minutes"
+                    ],
+                    columns="model",
+                    values=[
+                        "accuracy",
+                        "balanced_accuracy",
+                        "macro_f1"
+                    ]
+                )
+
+                st.dataframe(
+                    comparison.round(4),
+                    use_container_width=True
+                )
+
+                st.subheader("Improved Model Prediction Bias")
+
+                weighted_predictions = (
+                    improvement_result["predictions"]
+                )
+
+                weighted_predictions = weighted_predictions[
+                    weighted_predictions["model"]
+                    == "CLASS_WEIGHTED"
+                ]
+
+                bias_rows = []
+
+                for label in ["DOWN", "FLAT", "UP"]:
+
+                    actual_count = int(
+                        (
+                            weighted_predictions["outcome"]
+                            == label
+                        ).sum()
+                    )
+
+                    predicted_count = int(
+                        (
+                            weighted_predictions["predicted_outcome"]
+                            == label
+                        ).sum()
+                    )
+
+                    bias_rows.append({
+                        "class": label,
+                        "actual_count": actual_count,
+                        "predicted_count": predicted_count,
+                    })
+
+                st.dataframe(
+                    pd.DataFrame(bias_rows),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.subheader("Improvement Fold Details")
+
+                st.dataframe(
+                    improvement_result["fold_details"].drop(
+                        columns=["confusion_matrix"],
+                        errors="ignore"
+                    ).round(4),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                            # ==========================================
+                # PHASE 2.7 · MODEL STABILITY ANALYSIS
+                # ==========================================
+
+                st.divider()
+                st.header("Phase 2.7 · Model Stability")
+
+                with st.spinner(
+                    "Analyzing model stability across folds..."
+                ):
+
+                    stability_result = analyze_model_stability(
+                        improvement_result
+                    )
+
+                st.subheader("Stability Analysis Status")
+                st.write(stability_result["status"])
+
+                st.subheader("Model Stability by Fold")
+
+                st.dataframe(
+                    stability_result["stability"].round(4),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.subheader("Baseline vs Weighted Stability")
+
+                st.dataframe(
+                    stability_result["comparison"].round(4),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.subheader("Exploratory Model Ranking")
+
+                st.dataframe(
+                    stability_result["best_model"].round(4),
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                st.warning(
+                    "This ranking is exploratory research only. "
+                    "It does not establish a profitable trading model."
+                )
+
+                
+                # ==========================================
+                # PHASE 2.8 · FOLD-LEVEL AUDIT
+                # ==========================================
+
+                st.divider()
+                st.header("Phase 2.8 · Fold-Level Audit")
+
+                fold_audit = stability_result["fold_audit"]
+
+                if fold_audit.empty:
+
+                    st.warning(
+                        "No fold audit data available."
+                    )
+
+                else:
+
+                    st.success(
+                        "Fold-level audit generated successfully."
+                    )
+
+                    st.subheader("Fold Audit Results")
+
+                    st.dataframe(
+                        fold_audit.round(4),
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                    st.subheader("Sample Count Verification")
+
+                    matched_folds = int(
+                        fold_audit["sample_counts_match"].sum()
+                    )
+
+                    total_folds = len(fold_audit)
+
+                    st.write(
+                        f"Matching sample-count folds: "
+                        f"{matched_folds} / {total_folds}"
+                    )
+
+                    st.subheader("Model Comparison by Fold")
+
+                    st.dataframe(
+                        fold_audit[
+                            [
+                                "timeframe_minutes",
+                                "horizon_minutes",
+                                "fold",
+                                "balanced_accuracy_difference",
+                                "accuracy_difference",
+                                "macro_f1_difference",
+                            ]
+                        ].round(4),
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                    st.info(
+                        "Positive differences favor CLASS_WEIGHTED. "
+                        "Negative differences favor BASELINE. "
+                        "This is historical validation, not a "
+                        "guarantee of future performance."
+                    )
+
+               
+                # ==========================================
+                # PHASE 2.9 · ROBUSTNESS & GENERALIZATION
+                # ==========================================
+
+                st.divider()
+                st.header(
+                    "Phase 2.9 · Robustness & Generalization"
+                )
+
+                with st.spinner(
+                    "Running robustness and generalization analysis..."
+                ):
+
+                    robustness_result = analyze_robustness(
+                        improvement_result
+                    )
+
+                st.subheader("Robustness Analysis Status")
+
+                st.write(
+                    robustness_result["status"]
+                )
+
+                st.subheader("Fold Performance")
+
+                fold_performance = (
+                    robustness_result["fold_performance"]
+                )
+
+                if fold_performance.empty:
+
+                    st.warning(
+                        "No fold performance data available."
+                    )
+
+                else:
+
+                    st.dataframe(
+                        fold_performance.round(4),
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                st.subheader("Temporal Generalization")
+
+                temporal_analysis = (
+                    robustness_result["temporal_analysis"]
+                )
+
+                if temporal_analysis.empty:
+
+                    st.warning(
+                        "Insufficient folds for temporal comparison."
+                    )
+
+                else:
+
+                    st.dataframe(
+                        temporal_analysis.round(4),
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                st.subheader("Class-wise Performance")
+
+                class_performance = (
+                    robustness_result["class_performance"]
+                )
+
+                if class_performance.empty:
+
+                    st.warning(
+                        "No class-wise performance data available."
+                    )
+
+                else:
+
+                    st.dataframe(
+                        class_performance.round(4),
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                st.subheader("Robustness Summary")
+
+                robustness_summary = (
+                    robustness_result["robustness_summary"]
+                )
+
+                if robustness_summary.empty:
+
+                    st.warning(
+                        "No robustness summary available."
+                    )
+
+                else:
+
+                    st.dataframe(
+                        robustness_summary.round(4),
+                        use_container_width=True,
+                        hide_index=True
+                    )
+
+                st.warning(
+                    "Robustness analysis is historical research. "
+                    "It does not establish future accuracy, "
+                    "profitability, or live trading readiness."
+                )
+
+            
+                
+                # ==========================================
+                # PHASE 3.1 · DATA ALIGNMENT AUDIT
+                # ==========================================
+
+                st.divider()
+                st.header("Phase 3.1 · Data Alignment Audit")
+
+                with st.spinner(
+                    "Running feature timing and target alignment audit..."
+                ):
+                    phase3_result = run_phase3_audit(
+                        validation_feature_frames,
+                        validation_outcomes,
+                        improvement_result,
+                    )
+
+                st.subheader("Audit Status")
+                st.write(phase3_result["status"])
+
+                audit_summary = phase3_result["summary"]
+
+                if audit_summary:
+                    st.subheader("Audit Summary")
+                    st.json(audit_summary)
+
+                audit_checks = phase3_result["checks"]
+
+                if not audit_checks.empty:
+                    st.subheader("Individual Audit Checks")
+
+                    st.dataframe(
+                        audit_checks,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                    warning_rows = audit_checks[
+                        audit_checks["check"]
+                        == "Suspicious feature-name scan"
+                    ]
+
+                    if not warning_rows.empty:
+                        st.subheader("Suspicious Columns Details")
+
+                        st.code(
+                            str(warning_rows.iloc[0]["details"])
+                        )
+
+                st.subheader("Audited Dataset")
+
+                audited_dataset = phase3_result["dataset"]
+
+                if audited_dataset.empty:
+                    st.warning("No audited dataset available.")
+                else:
+                    st.write(
+                        f"Audited dataset rows: {len(audited_dataset)}"
+                    )
+
+                    st.dataframe(
+                        audited_dataset.head(100),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                st.warning(
+                    "This audit checks feature timing, target alignment, "
+                    "and prediction structure. It does not prove complete "
+                    "absence of future-data leakage or establish a "
+                    "profitable trading strategy."
+                )
+                
+            
+                # ==========================================
+                # PHASE 3.2 · ADVANCED VALIDATION
+                # ==========================================
+
+                st.divider()
+                st.header("Phase 3.2 · Advanced Validation")
+
+                with st.spinner(
+                    "Running advanced model validation..."
+                ):
+                    advanced_result = analyze_advanced_validation(
+                        improvement_result
+                    )
+
+                st.subheader("Advanced Validation Status")
+                st.write(advanced_result["status"])
+
+                st.caption(advanced_result["message"])
+
+                st.subheader("Validation Summary")
+                st.json(advanced_result["summary"])
+
+                st.subheader("Data Quality")
+                st.json(advanced_result["data_quality"])
+
+                st.subheader("Paired Model Comparison")
+
+                paired_comparison = advanced_result[
+                    "paired_comparison"
+                ]
+
+                if paired_comparison.empty:
+                    st.warning(
+                        "No paired BASELINE and CLASS_WEIGHTED "
+                        "folds available."
+                    )
+                else:
+                    st.dataframe(
+                        paired_comparison,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                st.subheader("Fold-wise Performance")
+
+                fold_metrics = advanced_result["fold_metrics"]
+
+                if fold_metrics.empty:
+                    st.warning("No fold metrics available.")
+                else:
+                    st.dataframe(
+                        fold_metrics,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                st.subheader("Temporal Stability")
+
+                temporal_analysis = advanced_result[
+                    "temporal_analysis"
+                ]
+
+                if temporal_analysis.empty:
+                    st.info(
+                        "Insufficient folds for temporal analysis."
+                    )
+                else:
+                    st.dataframe(
+                        temporal_analysis,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                st.subheader("Performance Uncertainty")
+
+                uncertainty = advanced_result["uncertainty"]
+
+                if uncertainty.empty:
+                    st.info(
+                        "Insufficient paired folds for uncertainty analysis."
+                    )
+                else:
+                    st.dataframe(
+                        uncertainty,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                st.subheader("Majority Class Baseline")
+
+                st.json(
+                    advanced_result["baseline_reference"]
+                )
+
+                st.warning(
+                    "Phase 3.2 is research-only. Fold comparisons "
+                    "and uncertainty intervals do not prove a "
+                    "profitable trading edge or live-market readiness."
+                )
+
+            
+            # ============================================================
+            # PHASE 3.3 - PROBABILITY CALIBRATION AUDIT
+            # ============================================================
+
+            st.divider()
+            st.header("Phase 3.3 · Probability Calibration")
+
+            try:
+                with st.spinner("Running probability calibration audit..."):
+                    calibration_result = analyze_probability_calibration(
+                        improvement_result
+                    )
+
+                st.subheader("Calibration Audit Status")
+                st.write(calibration_result.get("status", "STATUS UNAVAILABLE"))
+                st.caption(calibration_result.get("message", "Probability calibration audit completed."))
+
+                st.subheader("1. Probability Quality Summary")
+                calibration_summary = calibration_result.get("summary")
+
+                if calibration_summary is not None and not calibration_summary.empty:
+                    st.dataframe(calibration_summary, use_container_width=True, hide_index=True)
+                else:
+                    st.info("Calibration summary is not available.")
+
+                st.subheader("2. Reliability Analysis")
+                reliability_data = calibration_result.get("reliability")
+
+                if reliability_data is not None and not reliability_data.empty:
+                    st.dataframe(reliability_data, use_container_width=True, hide_index=True)
+                else:
+                    st.info("Reliability analysis is not available.")
+
+                st.subheader("3. Class-wise Reliability")
+                class_reliability = calibration_result.get("class_reliability")
+
+                if class_reliability is not None and not class_reliability.empty:
+                    st.dataframe(class_reliability, use_container_width=True, hide_index=True)
+                else:
+                    st.info("Class-wise reliability data is not available.")
+
+                st.subheader("4. Data Quality")
+                calibration_quality = calibration_result.get("quality")
+
+                if calibration_quality is not None:
+                    st.json(calibration_quality)
+                else:
+                    st.info("Calibration data quality details are unavailable.")
+
+                st.warning(
+                    "This phase audits probability reliability only. "
+                    "No calibration model has been fitted or deployed. "
+                    "Do not treat these as calibrated trading probabilities."
+                )
+
+            except Exception as e:
+                st.error("Phase 3.3 Probability Calibration failed.")
+                st.exception(e)
+                
+            
+            # ============================================================
+            # PHASE 3.4 - MARKET REGIME DETECTION
+            # ============================================================
+
+            regime_result = {
+                "status": "REGIME_ANALYSIS_NOT_RUN",
+                "message": "Market regime analysis has not completed.",
+                "data": pd.DataFrame(),
+                "summary": pd.DataFrame(),
+                "quality": {},
+            }
+
+            st.divider()
+            st.header("Phase 3.4 · Market Regime Detection")
+
+            try:
+                with st.spinner("Detecting NIFTY market regimes..."):
+                    regime_result = analyze_market_regimes(df)
+
+                st.subheader("Market Regime Status")
+                st.write(regime_result.get("status", "STATUS UNAVAILABLE"))
+                st.caption(regime_result.get("message", ""))
+
+                regime_summary = regime_result.get("summary")
+                regime_data = regime_result.get("data")
+
+                st.subheader("Regime Distribution")
+
+                if regime_summary is not None and not regime_summary.empty:
+                    st.dataframe(
+                        regime_summary,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("No classified market regimes available yet.")
+
+                st.subheader("Latest Market Regime")
+
+                if regime_data is not None and not regime_data.empty:
+                    latest_regime = regime_data.iloc[-1]
+
+                    st.metric(
+                        "Latest Regime",
+                        str(latest_regime["market_regime"]),
+                    )
+
+                    st.write(
+                        "Latest candle:",
+                        str(latest_regime["timestamp"]),
+                    )
+
+                    st.write(
+                        "Realized Volatility (20 bars):",
+                        latest_regime["realized_vol_20"],
+                    )
+
+                    st.write(
+                        "Efficiency Ratio (20 bars):",
+                        latest_regime["efficiency_ratio_20"],
+                    )
+
+                    st.subheader("Recent Regime History")
+
+                    st.dataframe(
+                        regime_data[
+                            [
+                                "timestamp",
+                                "close",
+                                "realized_vol_20",
+                                "efficiency_ratio_20",
+                                "market_regime",
+                            ]
+                        ].tail(30),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                st.subheader("Regime Data Quality")
+                st.json(regime_result.get("quality", {}))
+
+                st.warning(
+                    "Phase 3.4 is research-only. Regime labels are "
+                    "experimental classifications, not trading signals."
+                )
+
+            except Exception as e:
+                st.error("Phase 3.4 Market Regime Detection failed.")
+                st.exception(e)
+
+    
+
+            # ============================================================
+            # PHASE 3.4 - REGIME-WISE MODEL PERFORMANCE VALIDATION
+            # ============================================================
+
+            regime_validation = {
+                "status": "REGIME_VALIDATION_NOT_RUN",
+                "message": "Regime-wise validation has not completed.",
+                "summary": pd.DataFrame(),
+                "fold_metrics": pd.DataFrame(),
+                "class_metrics": pd.DataFrame(),
+                "quality": {},
+            }
+
+            st.divider()
+            st.header("Phase 3.4 · Regime-wise Model Validation")
+
+            try:
+                with st.spinner("Analyzing model performance by market regime..."):
+                    regime_validation = analyze_regime_performance(
+                        improvement_result,
+                        regime_result,
+                    )
+
+                st.subheader("Regime Validation Status")
+                st.write(
+                    regime_validation.get(
+                        "status",
+                        "STATUS UNAVAILABLE",
+                    )
+                )
+                st.caption(
+                    regime_validation.get("message", "")
+                )
+
+                st.subheader("1. Regime-wise Performance")
+
+                regime_performance = regime_validation.get("summary")
+
+                if regime_performance is not None and not regime_performance.empty:
+                    st.dataframe(
+                        regime_performance,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Regime-wise performance is not available.")
+
+                st.subheader("2. Fold-wise Performance")
+
+                regime_fold_metrics = regime_validation.get("fold_metrics")
+
+                if regime_fold_metrics is not None and not regime_fold_metrics.empty:
+                    st.dataframe(
+                        regime_fold_metrics,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Fold-wise metrics are not available.")
+
+                st.subheader("3. Class-wise Performance")
+
+                regime_class_metrics = regime_validation.get("class_metrics")
+
+                if regime_class_metrics is not None and not regime_class_metrics.empty:
+                    st.dataframe(
+                        regime_class_metrics,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Class-wise metrics are not available.")
+
+                st.subheader("4. Regime Matching Quality")
+
+                st.json(
+                    regime_validation.get("quality", {})
+                )
+
+                st.warning(
+                    "Research-only: regime-wise historical performance "
+                    "does not prove future profitability or live trading readiness."
+                )
+
+            except Exception as e:
+                st.error("Regime-wise Model Validation failed.")
+                st.exception(e)
+
+            
+            # ============================================================
+            # PHASE 3.5 - REGIME-WISE MODEL STABILITY & ROBUSTNESS
+            # ============================================================
+
+            st.divider()
+            st.header("Phase 3.5 · Regime-wise Model Stability & Robustness")
+
+            try:
+                with st.spinner("Analyzing paired model stability across market regimes..."):
+                    regime_stability_result = analyze_regime_stability(
+                        regime_validation,
+                        min_paired_folds=2,
+                    )
+
+                st.subheader("Stability Analysis Status")
+                st.write(regime_stability_result.get("status", "STATUS UNAVAILABLE"))
+                st.caption(regime_stability_result.get("message", ""))
+
+                st.subheader("1. Regime-wise Stability Summary")
+                stability_summary = regime_stability_result.get("summary")
+
+                if stability_summary is not None and not stability_summary.empty:
+                    st.dataframe(
+                        stability_summary.round(4),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("No paired regime-wise stability summary is available.")
+
+                st.subheader("2. Fold-by-Fold Model Comparison")
+                stability_fold_comparison = regime_stability_result.get("fold_comparison")
+
+                if stability_fold_comparison is not None and not stability_fold_comparison.empty:
+                    st.dataframe(
+                        stability_fold_comparison.round(4),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("No paired fold comparisons are available.")
+
+                st.subheader("3. Metric Stability")
+                metric_stability = regime_stability_result.get("stability")
+
+                if metric_stability is not None and not metric_stability.empty:
+                    st.dataframe(
+                        metric_stability.round(4),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Metric stability results are not available.")
+
+                st.subheader("4. Stability Data Quality")
+                st.json(regime_stability_result.get("quality", {}))
+
+                st.warning(
+                    "Phase 3.5 is research-only. Fold consistency and historical "
+                    "model comparisons do not prove future accuracy, profitability, "
+                    "or live trading readiness."
+                )
+
+            except Exception as e:
+                st.error("Phase 3.5 Regime-wise Model Stability failed.")
+                st.exception(e)
+
+            # ============================================================
+            # PHASE 3.6 - REGIME-AWARE MODEL GENERALIZATION
+            # ============================================================
+
+            st.divider()
+            st.header("Phase 3.6 · Regime-Aware Model Generalization")
+            st.caption(
+                "Compares the latest chronological test fold with prior folds "
+                "separately by model and market regime. Research only."
+            )
+
+            try:
+                with st.spinner("Evaluating regime-aware model generalization..."):
+                    generalization_result = analyze_regime_generalization(
+                        regime_validation,
+                        min_history_folds=2,
+                    )
+
+                st.subheader("Generalization Analysis Status")
+                st.write(generalization_result.get("status", "STATUS UNAVAILABLE"))
+                st.caption(generalization_result.get("message", ""))
+
+                st.subheader("1. Latest Fold vs Historical Median")
+                generalization_summary = generalization_result.get("generalization_summary")
+
+                if generalization_summary is not None and not generalization_summary.empty:
+                    st.dataframe(
+                        generalization_summary.round(4),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("No generalization comparison is available.")
+
+                st.subheader("2. Latest Fold Comparison")
+                latest_fold_comparison = generalization_result.get("latest_fold_comparison")
+
+                if latest_fold_comparison is not None and not latest_fold_comparison.empty:
+                    st.dataframe(
+                        latest_fold_comparison.round(4),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Latest-fold comparison data is not available.")
+
+                st.subheader("3. Market Regime Coverage")
+                regime_coverage = generalization_result.get("regime_coverage")
+
+                if regime_coverage is not None and not regime_coverage.empty:
+                    st.dataframe(
+                        regime_coverage,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Regime coverage information is not available.")
+
+                st.subheader("4. Generalization Data Quality")
+                st.json(generalization_result.get("quality", {}))
+
+                st.warning(
+                    "Phase 3.6 is research-only. A latest-fold comparison with "
+                    "historical medians does not establish future profitability, "
+                    "predictive reliability, or live trading readiness."
+                )
+
+            except Exception as e:
+                st.error("Phase 3.6 Regime-Aware Model Generalization failed.")
+                st.exception(e)
+
+            # ============================================================
+            # PHASE 3.7 - REGIME TRANSITION & MODEL DRIFT AUDIT
+            # ============================================================
+
+            st.divider()
+            st.header("Phase 3.7 · Regime Transition & Model Drift Audit")
+            st.caption(
+                "Descriptive review of observed market-regime transitions and "
+                "first-to-latest chronological fold metric changes. Research only."
+            )
+
+            try:
+                with st.spinner("Auditing regime transitions and model drift..."):
+                    regime_drift_result = analyze_regime_drift(
+                        regime_result,
+                        regime_validation,
+                        min_transition_events=5,
+                    )
+
+                st.subheader("Drift Audit Status")
+                st.write(regime_drift_result.get("status", "STATUS UNAVAILABLE"))
+                st.caption(regime_drift_result.get("message", ""))
+
+                st.subheader("1. Regime Transition Summary")
+                transition_summary = regime_drift_result.get("transition_summary")
+                if transition_summary is not None and not transition_summary.empty:
+                    st.dataframe(
+                        transition_summary,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("No regime transition pairs are available.")
+
+                st.subheader("2. Recent Regime Transition Events")
+                transition_events = regime_drift_result.get("transition_events")
+                if transition_events is not None and not transition_events.empty:
+                    st.dataframe(
+                        transition_events.tail(100),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("No regime transition events are available.")
+
+                st.subheader("3. Model Performance Drift by Regime")
+                fold_drift = regime_drift_result.get("fold_drift")
+                if fold_drift is not None and not fold_drift.empty:
+                    st.dataframe(
+                        fold_drift.round(4),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Insufficient fold history for drift comparison.")
+
+                st.subheader("4. Drift Audit Data Quality")
+                st.json(regime_drift_result.get("quality", {}))
+
+                st.warning(
+                    "Phase 3.7 is descriptive research only. Regime transition counts "
+                    "do not establish causation, and first-to-latest fold changes do "
+                    "not prove persistent model drift, future performance, or profitability."
+                )
+
+            except Exception as e:
+                st.error("Phase 3.7 Regime Transition & Model Drift Audit failed.")
+                st.exception(e)
+
+            st.info(
+                "Class weighting is an experiment. "
+                "Only out-of-sample comparisons can establish "
+                "whether it improves model performance."
+            )
+     
+
+    st.info(
+        "Walk-forward results are historical out-of-sample "
+        "research metrics. They are not guaranteed future accuracy, "
+        "calibrated probabilities, or trading recommendations."
+    )
+
+
+except Exception as e:
+
+    st.error(
+        f"Research Engine Error: {type(e).__name__}: {e}"
+    )
