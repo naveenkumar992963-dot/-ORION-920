@@ -1498,34 +1498,69 @@ try:
                 hide_index=True
             )
 
+            
             st.subheader("Confusion Matrices")
 
-            for _, row in validation_summary.iterrows():
+            validation_predictions = validation_result[
+                "predictions"
+            ]
 
-                st.write(
-                    f"{int(row['timeframe_minutes'])}-minute "
-                    f"Timeframe · "
-                    f"{int(row['horizon_minutes'])}-minute Horizon"
+            if validation_predictions.empty:
+                st.warning(
+                    "No out-of-sample predictions available."
                 )
 
-                confusion = pd.DataFrame(
-                    row["confusion_matrix"],
-                    index=["Actual DOWN", "Actual FLAT", "Actual UP"],
-                    columns=["Pred DOWN", "Pred FLAT", "Pred UP"]
-                )
+            else:
+                for (
+                    timeframe,
+                    horizon,
+                ), group in validation_predictions.groupby(
+                    [
+                        "timeframe_minutes",
+                        "horizon_minutes",
+                    ]
+                ):
 
-                st.dataframe(
-                    confusion,
-                    use_container_width=True
-                )
+                    st.write(
+                        f"{int(timeframe)}-minute "
+                        f"Timeframe · "
+                        f"{int(horizon)}-minute Horizon"
+                    )
+
+                    confusion = pd.crosstab(
+                        group["outcome"],
+                        group["predicted_outcome"],
+                    ).reindex(
+                        index=["DOWN", "FLAT", "UP"],
+                        columns=["DOWN", "FLAT", "UP"],
+                        fill_value=0,
+                    )
+
+                    confusion.index = [
+                        "Actual DOWN",
+                        "Actual FLAT",
+                        "Actual UP",
+                    ]
+
+                    confusion.columns = [
+                        "Pred DOWN",
+                        "Pred FLAT",
+                        "Pred UP",
+                    ]
+
+                    st.dataframe(
+                        confusion,
+                        use_container_width=True,
+                    )
 
             st.subheader("Out-of-Sample Predictions")
 
             st.dataframe(
-                validation_result["predictions"].round(4),
+                validation_predictions.round(4),
                 use_container_width=True,
-                hide_index=True
+                hide_index=True,
             )
+            
 
             
                         # ==========================================
