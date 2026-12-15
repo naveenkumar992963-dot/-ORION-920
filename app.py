@@ -66,6 +66,10 @@ from orion920.phase3_regime import (
     analyze_market_regimes,
 )
 
+from orion920.phase3_regime_validation import (
+    analyze_regime_performance,
+)
+
 
 # ==================================================
 # ORION-920 AQRM
