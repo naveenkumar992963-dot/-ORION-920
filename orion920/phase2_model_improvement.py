@@ -242,11 +242,10 @@ def run_model_improvement(
             continue
 
         dataset = build_feature_outcome_dataset(
-            feature_frames[timeframe],
-            outcomes,
-            timeframe,
+    {timeframe: feature_frames[timeframe]},
+    outcomes,
         )
-
+        
         if dataset is None or dataset.empty:
             continue
 
