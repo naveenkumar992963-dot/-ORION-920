@@ -54,6 +54,10 @@ from orion920.phase3_audit import (
     run_phase3_audit,
 )
 
+from orion920.phase3_advanced_validation import (
+    analyze_advanced_validation,
+)
+
 
 # ==================================================
 # ORION-920 AQRM
