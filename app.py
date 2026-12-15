@@ -58,6 +58,10 @@ from orion920.phase3_advanced_validation import (
     analyze_advanced_validation,
 )
 
+from orion920.phase3_calibration import (
+    analyze_probability_calibration,
+)
+
 
 # ==================================================
 # ORION-920 AQRM
