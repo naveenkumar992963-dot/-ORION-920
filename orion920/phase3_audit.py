@@ -10,23 +10,13 @@ from .phase2_signal_research import (
 
 
 def _normalize_timestamp(series):
-    values = pd.to_datetime(series, errors="coerce")
+    values = pd.to_datetime(
+        series,
+        errors="coerce",
+        utc=True,
+    )
 
-    try:
-        if values.dt.tz is None:
-            values = values.dt.tz_localize(
-                "Asia/Kolkata"
-            )
-        else:
-            values = values.dt.tz_convert(
-                "Asia/Kolkata"
-            )
-    except (AttributeError, TypeError):
-        values = pd.to_datetime(
-            series, errors="coerce", utc=True
-        ).dt.tz_convert("Asia/Kolkata")
-
-    return values
+    return values.dt.tz_convert("Asia/Kolkata")
 
 
 def _result(name, passed, details, severity="WARNING"):
@@ -56,7 +46,8 @@ def _audit_feature_frame(frame, timeframe):
     ]
 
     missing = [
-        col for col in required if col not in frame.columns
+        col for col in required
+        if col not in frame.columns
     ]
 
     results.append(_result(
@@ -137,19 +128,20 @@ def _build_audit_dataset(feature_frames, outcomes):
         if timeframe not in feature_frames:
             continue
 
-        try:
-            current = build_feature_outcome_dataset(
-    {timeframe: feature_frames[timeframe]},
-    outcomes,
-            )
+        frame = feature_frames[timeframe]
 
-            if current is not None and not current.empty:
-                current = current.copy()
-                current["audit_timeframe"] = timeframe
-                frames.append(current)
-
-        except Exception as exc:
+        if frame is None or frame.empty:
             continue
+
+        current = build_feature_outcome_dataset(
+            {timeframe: frame},
+            outcomes,
+        )
+
+        if current is not None and not current.empty:
+            current = current.copy()
+            current["audit_timeframe"] = timeframe
+            frames.append(current)
 
     if not frames:
         return pd.DataFrame()
@@ -181,7 +173,8 @@ def _audit_dataset(dataset):
     ]
 
     missing = [
-        col for col in required if col not in dataset.columns
+        col for col in required
+        if col not in dataset.columns
     ]
 
     results.append(_result(
@@ -198,19 +191,19 @@ def _audit_dataset(dataset):
     if missing:
         return results
 
-    data = dataset.copy()
+    valid = dataset.copy()
 
-    data["timestamp"] = _normalize_timestamp(
-        data["timestamp"]
+    valid["timestamp"] = _normalize_timestamp(
+        valid["timestamp"]
     )
 
-    data["feature_available_at"] = _normalize_timestamp(
-        data["feature_available_at"]
+    valid["feature_available_at"] = _normalize_timestamp(
+        valid["feature_available_at"]
     )
 
     invalid_time = (
-        data["timestamp"].isna()
-        | data["feature_available_at"].isna()
+        valid["timestamp"].isna()
+        | valid["feature_available_at"].isna()
     )
 
     results.append(_result(
@@ -220,18 +213,17 @@ def _audit_dataset(dataset):
         "CRITICAL",
     ))
 
-    valid = data.loc[~invalid_time].copy()
+    valid = valid.loc[~invalid_time].copy()
 
-    timeframe_values = pd.to_numeric(
-        valid["timeframe_minutes"], errors="coerce"
+    valid["timeframe_minutes"] = pd.to_numeric(
+        valid["timeframe_minutes"],
+        errors="coerce",
     )
 
-    horizon_values = pd.to_numeric(
-        valid["horizon_minutes"], errors="coerce"
+    valid["horizon_minutes"] = pd.to_numeric(
+        valid["horizon_minutes"],
+        errors="coerce",
     )
-
-    valid["timeframe_minutes"] = timeframe_values
-    valid["horizon_minutes"] = horizon_values
 
     invalid_intervals = (
         ~valid["timeframe_minutes"].isin(TIMEFRAMES)
@@ -241,14 +233,18 @@ def _audit_dataset(dataset):
     results.append(_result(
         "Valid timeframe and horizon values",
         not invalid_intervals.any(),
-        f"Invalid timeframe/horizon rows: {int(invalid_intervals.sum())}",
+        (
+            "Invalid timeframe/horizon rows: "
+            f"{int(invalid_intervals.sum())}"
+        ),
         "CRITICAL",
     ))
 
     expected_available = (
         valid["timestamp"]
         + pd.to_timedelta(
-            valid["timeframe_minutes"], unit="min"
+            valid["timeframe_minutes"],
+            unit="min",
         )
     )
 
@@ -274,13 +270,8 @@ def _audit_dataset(dataset):
         "No feature used before candle completion",
         not unavailable_before_close.any(),
         (
-            "No feature timestamp is earlier than or equal "
-            "to its candle start."
-            if not unavailable_before_close.any()
-            else (
-                "Invalid rows: "
-                f"{int(unavailable_before_close.sum())}"
-            )
+            "Invalid rows: "
+            f"{int(unavailable_before_close.sum())}"
         ),
         "CRITICAL",
     ))
@@ -315,7 +306,6 @@ def _audit_dataset(dataset):
         "CRITICAL",
     ))
 
-    # Check future target timestamp when the builder provides it.
     if "future_timestamp" in valid.columns:
         valid["future_timestamp"] = _normalize_timestamp(
             valid["future_timestamp"]
@@ -332,22 +322,39 @@ def _audit_dataset(dataset):
         results.append(_result(
             "Target occurs after feature availability",
             not invalid_future.any(),
-            f"Invalid target timestamps: {int(invalid_future.sum())}",
+            (
+                "Invalid target timestamps: "
+                f"{int(invalid_future.sum())}"
+            ),
             "CRITICAL",
         ))
+
     else:
         results.append(_result(
             "Explicit future target timestamp",
             False,
             (
-                "future_timestamp is not available in the "
+                "future_timestamp is unavailable in the "
                 "aligned dataset. Exact target-time alignment "
-                "cannot be verified by this check."
+                "cannot be verified."
             ),
             "WARNING",
         ))
 
-    # Feature names are checked only as a heuristic.
+    # Target and outcome columns are not model input features.
+    excluded_columns = [
+        "timestamp",
+        "feature_available_at",
+        "timeframe_minutes",
+        "horizon_minutes",
+        "outcome",
+        "future_points",
+        "future_return",
+        "future_timestamp",
+        "future_close",
+        "audit_timeframe",
+    ]
+
     suspicious_terms = [
         "future",
         "target",
@@ -356,23 +363,10 @@ def _audit_dataset(dataset):
         "forward",
     ]
 
-            feature_columns = [
+    feature_columns = [
         col for col in valid.columns
-        if col not in [
-            "timestamp",
-            "feature_available_at",
-            "timeframe_minutes",
-            "horizon_minutes",
-            "outcome",
-            "future_points",
-            "future_return",
-            "future_timestamp",
-            "future_close",
-            "audit_timeframe",
-        ]
+        if col not in excluded_columns
     ]
-        
-    
 
     suspicious_columns = [
         col for col in feature_columns
@@ -409,7 +403,8 @@ def _audit_predictions(improvement_result):
         return results
 
     predictions = improvement_result.get(
-        "predictions", pd.DataFrame()
+        "predictions",
+        pd.DataFrame(),
     )
 
     if predictions is None or predictions.empty:
@@ -434,7 +429,8 @@ def _audit_predictions(improvement_result):
     ]
 
     missing = [
-        col for col in required if col not in predictions.columns
+        col for col in required
+        if col not in predictions.columns
     ]
 
     results.append(_result(
@@ -525,7 +521,9 @@ def _audit_predictions(improvement_result):
     ]
 
     duplicate_count = int(
-        valid.duplicated(subset=duplicate_keys).sum()
+        valid.duplicated(
+            subset=duplicate_keys
+        ).sum()
     )
 
     results.append(_result(
@@ -537,7 +535,8 @@ def _audit_predictions(improvement_result):
 
     invalid_horizons = (
         ~pd.to_numeric(
-            valid["horizon_minutes"], errors="coerce"
+            valid["horizon_minutes"],
+            errors="coerce",
         ).isin(HORIZONS)
     )
 
@@ -550,7 +549,8 @@ def _audit_predictions(improvement_result):
 
     invalid_timeframes = (
         ~pd.to_numeric(
-            valid["timeframe_minutes"], errors="coerce"
+            valid["timeframe_minutes"],
+            errors="coerce",
         ).isin(TIMEFRAMES)
     )
 
@@ -561,15 +561,16 @@ def _audit_predictions(improvement_result):
         "CRITICAL",
     ))
 
-    if "probability_down" in valid.columns and (
-        "probability_flat" in valid.columns
-    ) and ("probability_up" in valid.columns):
-        probability_columns = [
-            "probability_down",
-            "probability_flat",
-            "probability_up",
-        ]
+    probability_columns = [
+        "probability_down",
+        "probability_flat",
+        "probability_up",
+    ]
 
+    if all(
+        col in valid.columns
+        for col in probability_columns
+    ):
         probability_data = valid[
             probability_columns
         ].apply(pd.to_numeric, errors="coerce")
@@ -590,9 +591,13 @@ def _audit_predictions(improvement_result):
         results.append(_result(
             "Prediction probabilities valid",
             not invalid_probabilities.any(),
-            f"Invalid probability rows: {int(invalid_probabilities.sum())}",
+            (
+                "Invalid probability rows: "
+                f"{int(invalid_probabilities.sum())}"
+            ),
             "CRITICAL",
         ))
+
     else:
         results.append(_result(
             "Prediction probabilities available",
@@ -602,7 +607,8 @@ def _audit_predictions(improvement_result):
         ))
 
     folds = improvement_result.get(
-        "fold_details", pd.DataFrame()
+        "fold_details",
+        pd.DataFrame(),
     )
 
     if folds is not None and not folds.empty:
@@ -631,12 +637,7 @@ def _audit_predictions(improvement_result):
 
         if not missing_fold_columns:
             prediction_folds = valid[
-                [
-                    "timeframe_minutes",
-                    "horizon_minutes",
-                    "model",
-                    "fold",
-                ]
+                fold_required
             ].drop_duplicates()
 
             audit_folds = folds[
@@ -657,7 +658,8 @@ def _audit_predictions(improvement_result):
                 int(missing_prediction_folds) == 0,
                 (
                     "All prediction folds have matching "
-                    f"fold audit rows. Missing: {int(missing_prediction_folds)}"
+                    "fold audit rows. "
+                    f"Missing: {int(missing_prediction_folds)}"
                 ),
                 "WARNING",
             ))
@@ -672,7 +674,6 @@ def run_phase3_audit(
 ):
     checks = []
 
-    # Feature-frame timing checks.
     for timeframe in TIMEFRAMES:
         frame = feature_frames.get(timeframe)
 
@@ -680,7 +681,6 @@ def run_phase3_audit(
             _audit_feature_frame(frame, timeframe)
         )
 
-    # Build and audit the aligned dataset.
     dataset = _build_audit_dataset(
         feature_frames,
         outcomes,
@@ -690,7 +690,6 @@ def run_phase3_audit(
         _audit_dataset(dataset)
     )
 
-    # Audit model predictions and folds.
     checks.extend(
         _audit_predictions(improvement_result)
     )
@@ -709,19 +708,25 @@ def run_phase3_audit(
             (checks_df["status"] == "WARNING").sum()
         )
 
+    predictions = (
+        improvement_result.get(
+            "predictions",
+            pd.DataFrame(),
+        )
+        if improvement_result
+        else pd.DataFrame()
+    )
+
     summary = {
         "total_checks": len(checks_df),
         "passed": passed,
         "warnings": warnings,
         "failed": 0,
-        "dataset_rows": (
-            len(dataset) if dataset is not None else 0
-        ),
+        "dataset_rows": len(dataset),
         "prediction_rows": (
-            len(improvement_result.get(
-                "predictions", pd.DataFrame()
-            ))
-            if improvement_result else 0
+            len(predictions)
+            if predictions is not None
+            else 0
         ),
     }
 
