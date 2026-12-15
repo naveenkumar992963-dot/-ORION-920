@@ -62,6 +62,10 @@ from orion920.phase3_calibration import (
     analyze_probability_calibration,
 )
 
+from orion920.phase3_regime import (
+    analyze_market_regimes,
+)
+
 
 # ==================================================
 # ORION-920 AQRM
