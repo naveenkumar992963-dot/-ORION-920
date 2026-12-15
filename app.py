@@ -2210,7 +2210,90 @@ try:
                 "Only out-of-sample comparisons can establish "
                 "whether it improves model performance."
             )
-            
+     
+            # ============================================================
+            # PHASE 3.4 - MARKET REGIME DETECTION
+            # ============================================================
+
+            st.divider()
+            st.header("Phase 3.4 · Market Regime Detection")
+
+            try:
+                with st.spinner("Detecting NIFTY market regimes..."):
+                    regime_result = analyze_market_regimes(df)
+
+                st.subheader("Market Regime Status")
+                st.write(regime_result.get("status", "STATUS UNAVAILABLE"))
+                st.caption(regime_result.get("message", ""))
+
+                regime_summary = regime_result.get("summary")
+                regime_data = regime_result.get("data")
+
+                st.subheader("Regime Distribution")
+
+                if regime_summary is not None and not regime_summary.empty:
+                    st.dataframe(
+                        regime_summary,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("No classified market regimes available yet.")
+
+                st.subheader("Latest Market Regime")
+
+                if regime_data is not None and not regime_data.empty:
+                    latest_regime = regime_data.iloc[-1]
+
+                    st.metric(
+                        "Latest Regime",
+                        str(latest_regime["market_regime"]),
+                    )
+
+                    st.write(
+                        "Latest candle:",
+                        str(latest_regime["timestamp"]),
+                    )
+
+                    st.write(
+                        "Realized Volatility (20 bars):",
+                        latest_regime["realized_vol_20"],
+                    )
+
+                    st.write(
+                        "Efficiency Ratio (20 bars):",
+                        latest_regime["efficiency_ratio_20"],
+                    )
+
+                    st.subheader("Recent Regime History")
+
+                    st.dataframe(
+                        regime_data[
+                            [
+                                "timestamp",
+                                "close",
+                                "realized_vol_20",
+                                "efficiency_ratio_20",
+                                "market_regime",
+                            ]
+                        ].tail(30),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+
+                st.subheader("Regime Data Quality")
+                st.json(regime_result.get("quality", {}))
+
+                st.warning(
+                    "Phase 3.4 is research-only. Regime labels are "
+                    "experimental classifications, not trading signals."
+                )
+
+            except Exception as e:
+                st.error("Phase 3.4 Market Regime Detection failed.")
+                st.exception(e)
+
+    
     st.info(
         "Walk-forward results are historical out-of-sample "
         "research metrics. They are not guaranteed future accuracy, "
