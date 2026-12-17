@@ -259,7 +259,9 @@ def build_top_signal(data, option_frame, option_age_seconds, lot_size_map=None):
     contract = candidates.iloc[0]
     entry = float(contract["ask_price"])
     # Explicitly provisional display levels, not statistically validated risk parameters.
-    stop = round(entry * 0.90, 2)
+    # User's configured NIFTY option stop is a fixed 10 premium points,
+    # not 10 percent of the option premium.
+    stop = round(max(0.05, entry - 10.0), 2)
     lot_size_map = lot_size_map or {}
     instrument_key = str(contract.get("instrument_key") or "")
     lot_size = lot_size_map.get(instrument_key)
