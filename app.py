@@ -1,5 +1,6 @@
 
 import streamlit as st
+from streamlit_autorefresh import st_autorefresh
 import pandas as pd
 import numpy as np
 from datetime import date, timedelta
@@ -124,6 +125,10 @@ st.caption(
 )
 
 init_db()
+
+# Automatic dashboard rerun: user should not need to press Refresh/Fetch.
+# REST requests below are individually throttled through session state.
+st_autorefresh(interval=3000, key="orion920_market_auto_refresh")
 
 st.warning(
     "Research system only. This dashboard does not provide "
@@ -470,42 +475,46 @@ upstox_token = get_access_token(st.secrets)
 option_chain_available = False
 live_option_frame = pd.DataFrame()
 
-# NIFTY 50 live spot snapshot (Upstox REST LTP endpoint).
-# This is refreshed on first app load and whenever the user presses Refresh Spot.
+# Automatic REST polling for live spot and option-chain snapshots.
+# Spot is polled every 3 seconds; option chain and candles every 15 seconds.
+# This is automatic polling, not a persistent WebSocket connection.
 spot_state_key = "orion920_nifty_spot_snapshot"
 spot_fetch_key = "orion920_nifty_spot_fetched_at"
 spot_error = None
-
-spot_col1, spot_col2, spot_col3 = st.columns([2, 1, 1])
-with spot_col1:
-    st.subheader("NIFTY 50 · Live Spot")
-with spot_col2:
-    refresh_spot = st.button("↻ Refresh Spot", key="orion920_refresh_nifty_spot")
-with spot_col3:
-    st.caption("Upstox REST LTP snapshot")
-
-if upstox_token and NIFTY_INSTRUMENT_KEY:
-    if refresh_spot or spot_state_key not in st.session_state:
-        try:
-            with st.spinner("Fetching NIFTY 50 LTP..."):
-                spot_payload = get_ltp(upstox_token, [NIFTY_INSTRUMENT_KEY])
-            # Upstox returns a dictionary keyed by instrument_key. Be tolerant
-            # of a single-item response whose key differs in formatting.
-            spot_quote = spot_payload.get(NIFTY_INSTRUMENT_KEY)
-            if spot_quote is None and isinstance(spot_payload, dict) and spot_payload:
-                spot_quote = next(iter(spot_payload.values()))
-            if not isinstance(spot_quote, dict) or spot_quote.get("last_price") is None:
-                raise UpstoxAPIError("Upstox LTP response did not contain last_price for the configured NIFTY instrument.")
-            st.session_state[spot_state_key] = spot_quote
-            st.session_state[spot_fetch_key] = pd.Timestamp.now(tz="Asia/Kolkata")
-        except Exception as exc:
-            spot_error = f"{type(exc).__name__}: {exc}"
+now_ist = pd.Timestamp.now(tz="Asia/Kolkata")
+market_open = (
+    now_ist.weekday() < 5
+    and (now_ist.hour, now_ist.minute) >= (9, 15)
+    and (now_ist.hour, now_ist.minute) <= (15, 30)
+)
+spot_last_attempt = st.session_state.get("orion920_spot_last_attempt")
+spot_due = (
+    spot_last_attempt is None
+    or (now_ist - spot_last_attempt).total_seconds() >= 3
+)
+if upstox_token and NIFTY_INSTRUMENT_KEY and market_open and spot_due:
+    try:
+        spot_payload = get_ltp(upstox_token, [NIFTY_INSTRUMENT_KEY])
+        spot_quote = spot_payload.get(NIFTY_INSTRUMENT_KEY)
+        if spot_quote is None and isinstance(spot_payload, dict) and spot_payload:
+            spot_quote = next(iter(spot_payload.values()))
+        if not isinstance(spot_quote, dict) or spot_quote.get("last_price") is None:
+            raise UpstoxAPIError("Upstox LTP response did not contain last_price for the configured NIFTY instrument.")
+        st.session_state[spot_state_key] = spot_quote
+        st.session_state[spot_fetch_key] = now_ist
+        st.session_state["orion920_spot_last_attempt"] = now_ist
+        st.session_state.pop("orion920_spot_error", None)
+    except Exception as exc:
+        spot_error = f"{type(exc).__name__}: {exc}"
+        st.session_state["orion920_spot_last_attempt"] = now_ist
+        st.session_state["orion920_spot_error"] = spot_error
+spot_error = spot_error or st.session_state.get("orion920_spot_error")
 
 spot_quote = st.session_state.get(spot_state_key)
 spot_fetched_at = st.session_state.get(spot_fetch_key)
+st.subheader("NIFTY 50 · Live Spot")
 if isinstance(spot_quote, dict):
     spot_price = pd.to_numeric(spot_quote.get("last_price"), errors="coerce")
-    # Upstox "cp" is the previous close price, not the absolute day change.
     previous_close = pd.to_numeric(spot_quote.get("cp"), errors="coerce")
     spot_change = (
         spot_price - previous_close
@@ -514,90 +523,102 @@ if isinstance(spot_quote, dict):
     )
     if pd.notna(spot_price):
         change_text = f"{spot_change:+.2f} pts" if pd.notna(spot_change) else "Change unavailable"
-        change_color = "normal"
-        if pd.notna(spot_change):
-            change_color = "normal"
-        age_text = "Snapshot time unavailable"
-        if spot_fetched_at is not None:
-            age_text = f"Fetched: {spot_fetched_at.strftime('%H:%M:%S')} IST"
         m1, m2, m3 = st.columns(3)
         m1.metric("NIFTY 50 LTP", f"₹{float(spot_price):,.2f}", change_text)
         m2.metric("Day Change", f"{float(spot_change):+.2f}" if pd.notna(spot_change) else "N/A")
-        m3.metric("Feed Status", "SNAPSHOT RECEIVED")
-        st.caption(f"{age_text} · REST snapshot, not a continuous WebSocket feed. Press Refresh Spot to request a new quote.")
+        age = (now_ist - spot_fetched_at).total_seconds() if spot_fetched_at is not None else None
+        m3.metric("Feed Status", "LIVE POLLING" if age is not None and age <= 10 else "STALE")
+        st.caption(f"Last spot update: {spot_fetched_at.strftime('%H:%M:%S')} IST · automatic 3-second REST polling.")
     else:
-        st.warning("NIFTY 50 LTP value is not numeric. Check the instrument key and Upstox response.")
+        st.warning("NIFTY LTP is not numeric. Check the Upstox instrument key.")
 elif not upstox_token:
     st.warning("NIFTY spot unavailable: UPSTOX_ACCESS_TOKEN is not configured in Streamlit Secrets.")
-elif not NIFTY_INSTRUMENT_KEY:
-    st.error("NIFTY spot unavailable: NIFTY_INSTRUMENT_KEY is not configured.")
 else:
-    st.warning("NIFTY 50 live spot has not been received yet. Press Refresh Spot.")
-
+    st.warning("Waiting for the first automatic NIFTY spot snapshot.")
 if spot_error:
-    st.error(f"NIFTY spot fetch failed: {spot_error}")
+    st.error(f"NIFTY spot polling failed: {spot_error}")
+if not market_open:
+    st.info("NSE market is closed. Automatic market-data polling will resume during market hours.")
 
 st.divider()
 
-if not upstox_token:
-    st.warning(
-        "Upstox token is missing. Add UPSTOX_ACCESS_TOKEN in Streamlit "
-        "App → Settings → Secrets. Never paste the token into chat or GitHub."
-    )
-elif not NIFTY_INSTRUMENT_KEY:
-    st.error("NIFTY_INSTRUMENT_KEY is not configured in Streamlit Secrets.")
-else:
+# Cache the expiry list so a full dashboard rerun does not repeatedly call
+# the option-contract endpoint.
+expiry_dates = st.session_state.get("orion920_expiry_dates")
+expiry_fetched_at = st.session_state.get("orion920_expiry_fetched_at")
+expiry_due = (
+    expiry_dates is None or expiry_fetched_at is None
+    or (now_ist - expiry_fetched_at).total_seconds() >= 600
+)
+if upstox_token and NIFTY_INSTRUMENT_KEY and expiry_due:
     try:
         expiry_dates = get_expiry_dates(upstox_token, NIFTY_INSTRUMENT_KEY)
-        if not expiry_dates:
-            st.warning("Upstox returned no available NIFTY option expiries.")
-        else:
-            default_expiry_index = 0
-            selected_expiry = st.selectbox(
-                "Option expiry",
-                expiry_dates,
-                index=default_expiry_index,
-                key="upstox_option_expiry",
-            )
-            if st.button("Fetch / Refresh NIFTY Option Chain", key="upstox_fetch_chain"):
-                with st.spinner("Fetching option chain from Upstox..."):
-                    chain_rows = get_option_chain(
-                        upstox_token,
-                        NIFTY_INSTRUMENT_KEY,
-                        selected_expiry,
-                    )
-                    live_option_frame = option_chain_to_frame(chain_rows)
-                    st.session_state["orion920_live_option_chain"] = live_option_frame
-                    st.session_state["orion920_live_option_expiry"] = selected_expiry
-                    st.session_state["orion920_live_option_fetched_at"] = pd.Timestamp.now(tz="Asia/Kolkata")
-
-            cached_chain = st.session_state.get("orion920_live_option_chain")
-            cached_expiry = st.session_state.get("orion920_live_option_expiry")
-            fetched_at = st.session_state.get("orion920_live_option_fetched_at")
-            if isinstance(cached_chain, pd.DataFrame) and not cached_chain.empty and cached_expiry == selected_expiry:
-                live_option_frame = cached_chain.copy()
-                age_seconds = None
-                if fetched_at is not None:
-                    age_seconds = (pd.Timestamp.now(tz="Asia/Kolkata") - fetched_at).total_seconds()
-                option_chain_available = age_seconds is not None and 0 <= age_seconds <= 15
-                if option_chain_available:
-                    st.success(f"Fresh option-chain snapshot received for expiry {selected_expiry}.")
-                else:
-                    st.warning("Option-chain snapshot is older than 15 seconds. Refresh it before analysis; readiness remains NO TRADE.")
-                st.dataframe(
-                    live_option_frame,
-                    use_container_width=True,
-                    hide_index=True,
-                )
-                st.caption(
-                    f"Snapshot fetched at: {fetched_at}. Refresh manually. This is not a continuous WebSocket stream."
-                )
-            else:
-                st.info("Select expiry and press Fetch / Refresh NIFTY Option Chain.")
-    except UpstoxAPIError as exc:
-        st.error(f"Upstox connection: {exc}")
+        st.session_state["orion920_expiry_dates"] = expiry_dates
+        st.session_state["orion920_expiry_fetched_at"] = now_ist
+        st.session_state.pop("orion920_expiry_error", None)
     except Exception as exc:
-        st.error(f"Unexpected Upstox integration error: {type(exc).__name__}: {exc}")
+        st.session_state["orion920_expiry_error"] = f"{type(exc).__name__}: {exc}"
+        expiry_dates = st.session_state.get("orion920_expiry_dates") or []
+else:
+    expiry_dates = expiry_dates or []
+
+if not upstox_token:
+    st.warning("Add UPSTOX_ACCESS_TOKEN in Streamlit Secrets. Never paste the token into chat or GitHub.")
+elif not NIFTY_INSTRUMENT_KEY:
+    st.error("NIFTY_INSTRUMENT_KEY is not configured in Streamlit Secrets.")
+elif expiry_dates:
+    selected_expiry = st.selectbox(
+        "Option expiry",
+        expiry_dates,
+        index=expiry_dates.index(st.session_state["upstox_option_expiry"])
+        if st.session_state.get("upstox_option_expiry") in expiry_dates else 0,
+        key="upstox_option_expiry",
+    )
+    chain_key = "orion920_live_option_chain"
+    chain_time_key = "orion920_live_option_fetched_at"
+    chain_expiry_key = "orion920_live_option_expiry"
+    chain_last_attempt = st.session_state.get("orion920_chain_last_attempt")
+    chain_due = (
+        chain_last_attempt is None
+        or (now_ist - chain_last_attempt).total_seconds() >= 15
+        or st.session_state.get(chain_expiry_key) != selected_expiry
+    )
+    if market_open and chain_due:
+        try:
+            chain_rows = get_option_chain(upstox_token, NIFTY_INSTRUMENT_KEY, selected_expiry)
+            chain_frame = option_chain_to_frame(chain_rows)
+            if chain_frame.empty:
+                raise UpstoxAPIError("Upstox returned an empty option chain.")
+            st.session_state[chain_key] = chain_frame
+            st.session_state[chain_expiry_key] = selected_expiry
+            st.session_state[chain_time_key] = now_ist
+            st.session_state["orion920_chain_last_attempt"] = now_ist
+            st.session_state.pop("orion920_chain_error", None)
+        except Exception as exc:
+            st.session_state["orion920_chain_error"] = f"{type(exc).__name__}: {exc}"
+            st.session_state["orion920_chain_last_attempt"] = now_ist
+    cached_chain = st.session_state.get(chain_key)
+    cached_expiry = st.session_state.get(chain_expiry_key)
+    fetched_at = st.session_state.get(chain_time_key)
+    if isinstance(cached_chain, pd.DataFrame) and not cached_chain.empty and cached_expiry == selected_expiry:
+        live_option_frame = cached_chain.copy()
+        age_seconds = (now_ist - fetched_at).total_seconds() if fetched_at is not None else None
+        option_chain_available = age_seconds is not None and 0 <= age_seconds <= 20
+        if option_chain_available:
+            st.success(f"Option chain automatically updating · {selected_expiry}.")
+        else:
+            st.warning("Option-chain snapshot is stale. Signal status must remain NO TRADE.")
+        st.dataframe(live_option_frame, width="stretch", hide_index=True)
+        st.caption(f"Last option-chain update: {fetched_at.strftime('%H:%M:%S')} IST · automatic 15-second REST polling.")
+    else:
+        st.info("Waiting for the first automatic option-chain snapshot.")
+    chain_error = st.session_state.get("orion920_chain_error")
+    if chain_error:
+        st.error(f"Option-chain polling failed: {chain_error}")
+elif st.session_state.get("orion920_expiry_error"):
+    st.error(f"Unable to load option expiries: {st.session_state['orion920_expiry_error']}")
+else:
+    st.warning("Upstox returned no available NIFTY option expiries.")
 
 
 # ==================================================
