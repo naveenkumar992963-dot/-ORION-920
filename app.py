@@ -1108,21 +1108,23 @@ try:
         )
     with signal_panel:
         st.divider()
-        st.header("ORION-920 · MULTI-TIMEFRAME RESEARCH SIGNAL")
-        st.caption("Research candidate only · 1M/3M/5M confirmation · Manual execution · No orders are placed")
-        if top_signal["signal"] == "NO TRADE":
+        st.header("ORION-920 · TIMED ENTRY DECISION ENGINE")
+        st.caption("EARLY ALERT → ENTRY CONFIRMED → NO TRADE · Research only · Manual execution · No orders are placed")
+        # Three explicit states: early heads-up, fully gated research entry,
+        # or no trade. An early alert never overrides the entry/risk gates.
+        if top_signal["signal"] != "NO TRADE":
+            st.success("ENTRY CONFIRMED · " + top_signal["signal"] + " — 1M/3M/5M ALIGNED; PAPER VALIDATION REQUIRED")
+            st.write(top_signal["reason"])
+        elif momentum_watch.get("active"):
+            st.warning(f"EARLY ALERT · {momentum_watch['side']} watch")
+            st.write(momentum_watch["reason"])
+            st.caption("Not an entry signal. Wait for 1M/3M/5M confirmation, fresh option quotes, liquidity and risk checks.")
+            st.error("ENTRY STATUS: NO TRADE — confirmation or risk gates are not yet passed.")
+            st.write(top_signal["reason"])
+        else:
             st.error("NO TRADE")
-        else:
-            st.success(top_signal["signal"] + " — 1M/3M/5M ALIGNED; PAPER VALIDATION REQUIRED")
-        st.write(top_signal["reason"])
-        if momentum_watch.get("active"):
-            st.warning(
-                f"MOMENTUM ALERT · {momentum_watch['side']} watch — "
-                f"{momentum_watch['reason']}. This is an early warning, not an entry signal; "
-                "wait for option liquidity, spread and risk checks."
-            )
-        else:
-            st.caption(f"Momentum watch: {momentum_watch.get('reason', 'Inactive')}")
+            st.write(top_signal["reason"])
+            st.caption(f"Early-move monitor: {momentum_watch.get('reason', 'Inactive')}")
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Holdout directional accuracy", f"{top_signal['test_accuracy']:.1%}" if top_signal.get('test_accuracy') is not None else "N/A")
         c2.metric("Best-scored Strike", str(top_signal["strike"]) if top_signal["strike"] is not None else "N/A")
