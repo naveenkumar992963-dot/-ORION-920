@@ -107,6 +107,13 @@ from orion920.phase3_final_readiness import (
 from orion920.quant_strategy import evaluate_quant_strategy
 from orion920.multi_timeframe import evaluate_multi_timeframe
 from orion920.risk_engine import calculate_position_risk
+from orion920.market_stream import UpstoxMarketStream
+
+@st.cache_resource(show_spinner=False)
+def start_nifty_market_stream(access_token: str, instrument_key: str):
+    """One persistent SDK WebSocket worker per token/instrument in this process."""
+    return UpstoxMarketStream(access_token, instrument_key).start()
+
 
 
 # ==================================================
@@ -497,43 +504,40 @@ upstox_token = get_access_token(st.secrets)
 option_chain_available = False
 live_option_frame = pd.DataFrame()
 
-# Automatic REST polling for live spot and option-chain snapshots.
-# Spot is polled every 3 seconds; option chain and candles every 15 seconds.
-# This is automatic polling, not a persistent WebSocket connection.
-spot_state_key = "orion920_nifty_spot_snapshot"
-spot_fetch_key = "orion920_nifty_spot_fetched_at"
-spot_error = None
+# Persistent Upstox Market Data Feed V3 WebSocket for NIFTY spot and I1 candles.
+# Option-chain REST snapshots remain separately throttled below; no order APIs are used.
 now_ist = pd.Timestamp.now(tz="Asia/Kolkata")
 market_open = (
     now_ist.weekday() < 5
     and (now_ist.hour, now_ist.minute) >= (9, 15)
-    and (now_ist.hour, now_ist.minute) <= (15, 30)
+    and (now_ist.hour, now_ist.minute) < (15, 30)
 )
-spot_last_attempt = st.session_state.get("orion920_spot_last_attempt")
-spot_due = (
-    spot_last_attempt is None
-    or (now_ist - spot_last_attempt).total_seconds() >= 3
-)
-if upstox_token and NIFTY_INSTRUMENT_KEY and market_open and spot_due:
-    try:
-        spot_payload = get_ltp(upstox_token, [NIFTY_INSTRUMENT_KEY])
-        spot_quote = spot_payload.get(NIFTY_INSTRUMENT_KEY)
-        if spot_quote is None and isinstance(spot_payload, dict) and spot_payload:
-            spot_quote = next(iter(spot_payload.values()))
-        if not isinstance(spot_quote, dict) or spot_quote.get("last_price") is None:
-            raise UpstoxAPIError("Upstox LTP response did not contain last_price for the configured NIFTY instrument.")
-        st.session_state[spot_state_key] = spot_quote
-        st.session_state[spot_fetch_key] = now_ist
-        st.session_state["orion920_spot_last_attempt"] = now_ist
-        st.session_state.pop("orion920_spot_error", None)
-    except Exception as exc:
-        spot_error = f"{type(exc).__name__}: {exc}"
-        st.session_state["orion920_spot_last_attempt"] = now_ist
-        st.session_state["orion920_spot_error"] = spot_error
-spot_error = spot_error or st.session_state.get("orion920_spot_error")
+market_stream = None
+stream_state = {"status": "NOT CONFIGURED", "connected": False, "error": None}
+if upstox_token and NIFTY_INSTRUMENT_KEY:
+    market_stream = start_nifty_market_stream(upstox_token, NIFTY_INSTRUMENT_KEY)
+    stream_state = market_stream.snapshot()
 
-spot_quote = st.session_state.get(spot_state_key)
-spot_fetched_at = st.session_state.get(spot_fetch_key)
+spot_fetched_at = None
+spot_quote = None
+spot_age_seconds = None
+if stream_state.get("last_tick_at"):
+    try:
+        spot_fetched_at = pd.Timestamp(stream_state["last_tick_at"])
+        spot_age_seconds = (now_ist - spot_fetched_at).total_seconds()
+        if stream_state.get("ltp") is not None:
+            spot_quote = {
+                "last_price": stream_state.get("ltp"),
+                "cp": stream_state.get("previous_close"),
+            }
+    except Exception:
+        spot_age_seconds = None
+
+ws_healthy = bool(
+    stream_state.get("connected")
+    and spot_age_seconds is not None
+    and 0 <= spot_age_seconds <= 10
+)
 st.subheader("NIFTY 50 · Live Spot")
 if isinstance(spot_quote, dict):
     spot_price = pd.to_numeric(spot_quote.get("last_price"), errors="coerce")
@@ -548,19 +552,21 @@ if isinstance(spot_quote, dict):
         m1, m2, m3 = st.columns(3)
         m1.metric("NIFTY 50 LTP", f"₹{float(spot_price):,.2f}", change_text)
         m2.metric("Day Change", f"{float(spot_change):+.2f}" if pd.notna(spot_change) else "N/A")
-        age = (now_ist - spot_fetched_at).total_seconds() if spot_fetched_at is not None else None
-        m3.metric("Feed Status", "LIVE POLLING" if age is not None and age <= 10 else "STALE")
-        st.caption(f"Last spot update: {spot_fetched_at.strftime('%H:%M:%S')} IST · automatic 3-second REST polling.")
+        m3.metric("Feed Status", "LIVE WEBSOCKET" if ws_healthy else "STALE / DISCONNECTED")
+        st.caption(
+            f"Last WebSocket tick: {spot_fetched_at.strftime('%H:%M:%S')} IST · "
+            f"{spot_age_seconds:.1f}s ago · {stream_state.get('ticks_received', 0)} ticks received."
+        )
     else:
         st.warning("NIFTY LTP is not numeric. Check the Upstox instrument key.")
 elif not upstox_token:
-    st.warning("NIFTY spot unavailable: UPSTOX_ACCESS_TOKEN is not configured in Streamlit Secrets.")
+    st.warning("NIFTY live feed unavailable: UPSTOX_ACCESS_TOKEN is not configured in Streamlit Secrets.")
 else:
-    st.warning("Waiting for the first automatic NIFTY spot snapshot.")
-if spot_error:
-    st.error(f"NIFTY spot polling failed: {spot_error}")
+    st.warning("Waiting for the first Upstox V3 WebSocket tick. Signal remains NO TRADE.")
+if stream_state.get("error"):
+    st.error(f"WebSocket status: {stream_state['error']}")
 if not market_open:
-    st.info("NSE market is closed. Automatic market-data polling will resume during market hours.")
+    st.info("NSE market is closed. Live ticks may be quiet; signal generation remains disabled outside market hours.")
 
 st.divider()
 
@@ -656,6 +662,7 @@ if upstox_token and NIFTY_INSTRUMENT_KEY:
     last_collection = st.session_state.get(collector_key)
     due = (
         market_open
+        and not ws_healthy
         and (
             last_collection is None
             or (now_ist - last_collection).total_seconds() >= 15
@@ -684,9 +691,9 @@ if collector_error:
     st.warning(f"Live candle collection unavailable: {collector_error}. Signal freshness checks remain active.")
 elif upstox_token and NIFTY_INSTRUMENT_KEY:
     st.caption(
-        f"Intraday candle collector: REST polling · last cycle saved "
+        f"Intraday candle collector: REST fallback · last cycle saved "
         f"{st.session_state.get('orion920_last_collected_rows', 0)} rows. "
-        "This is not a WebSocket feed."
+        "WebSocket is preferred; REST candle polling is fallback only."
     )
 
 df = load_candles(
@@ -1000,6 +1007,13 @@ try:
     if cached_fetched_for_signal is not None:
         chain_age_for_signal = (pd.Timestamp.now(tz="Asia/Kolkata") - cached_fetched_for_signal).total_seconds()
     top_signal = build_top_signal(valid_df, cached_chain_for_signal, chain_age_for_signal)
+    if market_open and not ws_healthy:
+        top_signal["signal"] = "NO TRADE"
+        top_signal["side"] = None
+        top_signal["reason"] = "NO TRADE: Upstox WebSocket is disconnected or the last NIFTY tick is older than 10 seconds."
+        top_signal["checks"].append(
+            f"WebSocket health: {stream_state.get('status')} · last tick age={spot_age_seconds}"
+        )
     with signal_panel:
         st.divider()
         st.header("ORION-920 · MULTI-TIMEFRAME RESEARCH SIGNAL")
