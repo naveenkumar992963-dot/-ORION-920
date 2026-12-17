@@ -60,6 +60,15 @@ def _features(df: pd.DataFrame) -> pd.DataFrame:
     vstd = vol.rolling(20, min_periods=20).std().replace(0, np.nan)
     d["volume_z"] = (vol - vmean) / vstd
 
+    # NIFTY index candles can legitimately carry zero/missing volume. In that
+    # case VWAP and volume z-score are undefined; do not discard every row.
+    # Neutral values explicitly disable these two volume-derived inputs while
+    # retaining price/volatility features for the index model.
+    has_usable_volume = bool((vol > 0).sum() >= 20)
+    if not has_usable_volume:
+        d["vwap_dev"] = 0.0
+        d["volume_z"] = 0.0
+
     # Future target exists only for historical rows with known next-five-bar outcome.
     d["target_5"] = np.log(close.shift(-5) / close)
     return d.replace([np.inf, -np.inf], np.nan)
