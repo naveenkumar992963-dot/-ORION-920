@@ -1,0 +1,145 @@
+"""Persistent Upstox Market Data Feed V3 consumer for ORION-920.
+
+Runs the official SDK streamer in its own background worker. It stores only
+NIFTY index spot state and completed/available I1 OHLC snapshots. No orders.
+"""
+from __future__ import annotations
+
+import threading
+from datetime import datetime, timezone
+from typing import Any
+
+import pandas as pd
+
+from .storage import save_candles
+
+
+class UpstoxMarketStream:
+    def __init__(self, access_token: str, instrument_key: str):
+        if not access_token or not instrument_key:
+            raise ValueError("Access token and instrument key are required.")
+        self.access_token = access_token
+        self.instrument_key = instrument_key
+        self._lock = threading.RLock()
+        self._state: dict[str, Any] = {
+            "status": "STARTING",
+            "connected": False,
+            "last_message_at": None,
+            "last_tick_at": None,
+            "ltp": None,
+            "previous_close": None,
+            "error": None,
+            "ticks_received": 0,
+        }
+        self._streamer = None
+        self._started = False
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._state)
+
+    def _set(self, **values):
+        with self._lock:
+            self._state.update(values)
+
+    @staticmethod
+    def _epoch_timestamp(value):
+        if value is None:
+            return None
+        try:
+            number = int(value)
+            unit = "ms" if number > 10_000_000_000 else "s"
+            return pd.to_datetime(number, unit=unit, utc=True).tz_convert("Asia/Kolkata")
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def _on_open(self):
+        self._set(status="CONNECTED", connected=True, error=None)
+
+    def _on_close(self, *args):
+        self._set(status="DISCONNECTED", connected=False)
+
+    def _on_error(self, error):
+        self._set(status="ERROR", connected=False, error=str(error)[:500])
+
+    def _on_message(self, message):
+        now = pd.Timestamp.now(tz="Asia/Kolkata")
+        self._set(last_message_at=now.isoformat())
+        if not isinstance(message, dict):
+            return
+        feeds = message.get("feeds") or {}
+        feed = feeds.get(self.instrument_key) or {}
+        full = feed.get("fullFeed") or {}
+        index_feed = full.get("indexFF") or {}
+        ltpc = index_feed.get("ltpc") or feed.get("ltpc") or {}
+        ltp = ltpc.get("ltp")
+        cp = ltpc.get("cp")
+        tick_time = self._epoch_timestamp(ltpc.get("ltt")) or now
+        if ltp is not None:
+            try:
+                self._set(
+                    ltp=float(ltp),
+                    previous_close=float(cp) if cp is not None else None,
+                    last_tick_at=tick_time.isoformat(),
+                    ticks_received=self.snapshot().get("ticks_received", 0) + 1,
+                    status="LIVE",
+                    connected=True,
+                    error=None,
+                )
+            except (TypeError, ValueError):
+                pass
+
+        market_ohlc = index_feed.get("marketOHLC") or {}
+        ohlc_rows = market_ohlc.get("ohlc") or []
+        candle_rows = []
+        for item in ohlc_rows:
+            if not isinstance(item, dict) or item.get("interval") != "I1":
+                continue
+            ts = self._epoch_timestamp(item.get("ts"))
+            if ts is None:
+                continue
+            try:
+                candle_rows.append({
+                    "timestamp": ts,
+                    "open": float(item["open"]),
+                    "high": float(item["high"]),
+                    "low": float(item["low"]),
+                    "close": float(item["close"]),
+                    "volume": float(item.get("vol") or 0),
+                    "open_interest": None,
+                })
+            except (KeyError, TypeError, ValueError):
+                continue
+        if candle_rows:
+            frame = pd.DataFrame(candle_rows)
+            try:
+                save_candles(
+                    frame, self.instrument_key, "1minute", "upstox_v3_websocket"
+                )
+            except Exception as exc:
+                self._set(error=f"Candle persistence error: {exc}"[:500])
+
+    def start(self):
+        with self._lock:
+            if self._started:
+                return self
+            self._started = True
+        try:
+            import upstox_client
+
+            configuration = upstox_client.Configuration()
+            configuration.access_token = self.access_token
+            api_client = upstox_client.ApiClient(configuration)
+            self._streamer = upstox_client.MarketDataStreamerV3(
+                api_client, [self.instrument_key], "full"
+            )
+            self._streamer.on("open", self._on_open)
+            self._streamer.on("message", self._on_message)
+            self._streamer.on("error", self._on_error)
+            self._streamer.on("close", self._on_close)
+            self._streamer.auto_reconnect(True, 5, 20)
+            self._streamer.connect()
+            return self
+        except Exception as exc:
+            self._set(status="ERROR", connected=False, error=str(exc)[:500])
+            return self
