@@ -57,6 +57,12 @@ class UpstoxMarketStream:
 
     def _on_open(self):
         self._set(status="CONNECTED", connected=True, error=None)
+        extras = sorted(self._subscribed_keys - {self.instrument_key})
+        if extras and self._streamer is not None:
+            try:
+                self._streamer.subscribe(extras, "full")
+            except Exception as exc:
+                self._set(error=f"Option subscription failed: {exc}"[:500])
 
     def _on_close(self, *args):
         self._set(status="DISCONNECTED", connected=False)
@@ -158,11 +164,11 @@ class UpstoxMarketStream:
         keys = {str(key) for key in (instrument_keys or []) if key and str(key) != self.instrument_key}
         with self._lock:
             new_keys = sorted(keys - self._subscribed_keys)
+            self._subscribed_keys.update(new_keys)
             streamer = self._streamer
             connected = bool(self._state.get("connected"))
             if new_keys and connected and streamer is not None:
                 streamer.subscribe(new_keys, "full")
-                self._subscribed_keys.update(new_keys)
         return len(new_keys)
 
     def start(self):
