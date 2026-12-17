@@ -644,9 +644,14 @@ elif expiry_dates:
                 raise UpstoxAPIError("Upstox returned an empty option chain.")
             st.session_state[chain_key] = chain_frame
             st.session_state[chain_expiry_key] = selected_expiry
-            st.session_state["orion920_option_lot_sizes"] = get_option_lot_size_map(
-                upstox_token, NIFTY_INSTRUMENT_KEY, selected_expiry
-            )
+            if (
+                not st.session_state.get("orion920_option_lot_sizes")
+                or st.session_state.get("orion920_option_lot_expiry") != selected_expiry
+            ):
+                st.session_state["orion920_option_lot_sizes"] = get_option_lot_size_map(
+                    upstox_token, NIFTY_INSTRUMENT_KEY, selected_expiry
+                )
+                st.session_state["orion920_option_lot_expiry"] = selected_expiry
             st.session_state[chain_time_key] = now_ist
             st.session_state["orion920_chain_last_attempt"] = now_ist
             st.session_state.pop("orion920_chain_error", None)
@@ -1103,7 +1108,7 @@ try:
             r2.metric("Risk per option unit at SL", f"₹{top_signal['risk_per_unit']:.2f}")
             r3.metric("Max lots within risk", str(top_signal["max_lots"]))
             st.caption(f"Verified lot size: {top_signal['lot_size']} · Estimated risk for one lot: ₹{top_signal['one_lot_risk']:.2f}")
-            st.caption("Quantity is before lot-size rounding; verify the current contract lot size, actual fill, brokerage and slippage. The 10% premium stop and 12%/20% targets are still research assumptions, not validated exits.")
+            st.caption("Maximum lots are rounded down using Upstox contract lot size. Estimated risk excludes brokerage, taxes, gaps and slippage. The 10% premium stop and 12%/20% targets are still research assumptions, not validated exits.")
         with st.expander("Signal checks / transparency"):
             for check in top_signal["checks"]:
                 st.write("• " + check)
