@@ -1113,7 +1113,7 @@ try:
         # Three explicit states: early heads-up, fully gated research entry,
         # or no trade. An early alert never overrides the entry/risk gates.
         if top_signal["signal"] != "NO TRADE":
-            st.success("ENTRY CONFIRMED · " + top_signal["signal"] + " — 1M/3M/5M ALIGNED; PAPER VALIDATION REQUIRED")
+            st.success("PAPER ENTRY SETUP CONFIRMED · " + top_signal["signal"] + " — 1M/3M/5M ALIGNED; NOT A LIVE TRADE INSTRUCTION")
             st.write(top_signal["reason"])
         elif momentum_watch.get("active"):
             st.warning(f"EARLY ALERT · {momentum_watch['side']} watch")
@@ -1140,11 +1140,11 @@ try:
             r2.metric("Risk per option unit at SL", f"₹{top_signal['risk_per_unit']:.2f}")
             r3.metric("Max lots within risk", str(top_signal["max_lots"]))
             st.caption(f"Verified lot size: {top_signal['lot_size']} · Estimated risk for one lot: ₹{top_signal['one_lot_risk']:.2f}")
-            st.caption("Maximum lots are rounded down using Upstox contract lot size. Estimated risk excludes brokerage, taxes, gaps and slippage. The 10% premium stop and 12%/20% targets are still research assumptions, not validated exits.")
+            st.caption("Maximum lots are rounded down using Upstox contract lot size. Estimated risk excludes brokerage, taxes, gaps and slippage. The ₹10 premium-point stop and +12%/+20% targets are provisional research assumptions, not validated exits.")
         with st.expander("Signal checks / transparency"):
             for check in top_signal["checks"]:
                 st.write("• " + check)
-            st.caption("SL 10% and targets 12%/20% remain provisional and unvalidated. Holdout directional accuracy is historical test performance, not a calibrated live probability.")
+            st.caption("Stop-loss is ₹10 premium points; targets are provisional +12%/+20% research levels. Neither has been validated as an optimal exit. Holdout directional accuracy is historical test performance, not a calibrated live probability.")
         st.warning("Do not use this experimental panel for live trades. Require independent backtesting, paper trading, slippage testing and live-feed validation first.")
 
     # Historical momentum event study: spot-only detection/capture metrics.
