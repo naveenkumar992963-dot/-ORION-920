@@ -167,6 +167,11 @@ def build_top_signal(data, option_frame, option_age_seconds, lot_size_map=None):
     else:
         d["timestamp"] = d["timestamp"].dt.tz_convert("Asia/Kolkata")
     d = d.dropna(subset=["timestamp", "close"]).sort_values("timestamp")
+    # Signals use closed 1-minute candles only, never the in-progress bar.
+    d = d.loc[d["timestamp"] + pd.Timedelta(minutes=1) <= now].copy()
+    if d.empty:
+        result["reason"] = "No completed 1-minute candle is available yet."
+        return result
     latest_time = d["timestamp"].iloc[-1]
     age = (now - latest_time).total_seconds()
     market_open = now.weekday() < 5 and (now.hour, now.minute) >= (9, 15) and (now.hour, now.minute) < (15, 30)
@@ -515,9 +520,8 @@ st.code(
 st.divider()
 st.header("Upstox · Live Market Data & Option Chain")
 st.caption(
-    "Authenticated Upstox REST snapshot. Displays option-chain LTP, volume, OI, "
-    "bid/ask and Greeks. This is not yet a persistent WebSocket stream and "
-    "does not place orders."
+    "Persistent Upstox V3 WebSocket for NIFTY spot and candles; option-chain "
+    "snapshots refresh separately every 15 seconds. Manual execution only; no orders are placed."
 )
 
 upstox_token = get_access_token(st.secrets)
