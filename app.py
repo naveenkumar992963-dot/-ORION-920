@@ -505,7 +505,13 @@ spot_quote = st.session_state.get(spot_state_key)
 spot_fetched_at = st.session_state.get(spot_fetch_key)
 if isinstance(spot_quote, dict):
     spot_price = pd.to_numeric(spot_quote.get("last_price"), errors="coerce")
-    spot_change = pd.to_numeric(spot_quote.get("cp"), errors="coerce")
+    # Upstox "cp" is the previous close price, not the absolute day change.
+    previous_close = pd.to_numeric(spot_quote.get("cp"), errors="coerce")
+    spot_change = (
+        spot_price - previous_close
+        if pd.notna(spot_price) and pd.notna(previous_close)
+        else float("nan")
+    )
     if pd.notna(spot_price):
         change_text = f"{spot_change:+.2f} pts" if pd.notna(spot_change) else "Change unavailable"
         change_color = "normal"
