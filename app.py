@@ -18,7 +18,9 @@ from orion920.upstox_live import (
     get_ltp,
     get_intraday_candles,
     get_option_lot_size_map,
+    get_market_holidays,
 )
+from orion920.market_clock import is_nse_market_open
 
 from orion920.phase2_research import (
     add_features,
@@ -175,7 +177,9 @@ def build_top_signal(data, option_frame, option_age_seconds, lot_size_map=None):
         return result
     latest_time = d["timestamp"].iloc[-1]
     age = (now - latest_time).total_seconds()
-    market_open = now.weekday() < 5 and (now.hour, now.minute) >= (9, 15) and (now.hour, now.minute) < (15, 30)
+    market_open = is_nse_market_open(
+        now, st.session_state.get("orion920_nse_holidays")
+    )
     market_fresh = age >= -60 and age <= 120 and latest_time.date() == now.date()
     result["checks"].append(f"1M candle age: {age:.0f}s")
     if not market_open:
@@ -535,11 +539,36 @@ live_option_frame = pd.DataFrame()
 # Persistent Upstox Market Data Feed V3 WebSocket for NIFTY spot and I1 candles.
 # Option-chain REST snapshots remain separately throttled below; no order APIs are used.
 now_ist = pd.Timestamp.now(tz="Asia/Kolkata")
-market_open = (
-    now_ist.weekday() < 5
-    and (now_ist.hour, now_ist.minute) >= (9, 15)
-    and (now_ist.hour, now_ist.minute) < (15, 30)
+holiday_cache_key = "orion920_nse_holidays"
+holiday_fetch_key = "orion920_nse_holidays_fetched_at"
+holiday_fetched_at = st.session_state.get(holiday_fetch_key)
+holiday_refresh_due = (
+    holiday_fetched_at is None
+    or (now_ist - holiday_fetched_at).total_seconds() >= 12 * 60 * 60
 )
+if upstox_token and holiday_refresh_due:
+    try:
+        st.session_state[holiday_cache_key] = get_market_holidays(upstox_token)
+        st.session_state[holiday_fetch_key] = now_ist
+        st.session_state.pop("orion920_nse_calendar_error", None)
+    except Exception as exc:
+        st.session_state["orion920_nse_calendar_error"] = (
+            f"{type(exc).__name__}: {exc}"
+        )
+nse_holidays = st.session_state.get(holiday_cache_key)
+calendar_ready = isinstance(nse_holidays, list)
+market_open = bool(
+    calendar_ready and is_nse_market_open(now_ist, nse_holidays)
+)
+if not calendar_ready and upstox_token:
+    st.warning(
+        "NSE holiday calendar unavailable. Live signal generation is held at NO TRADE "
+        "until the exchange calendar can be verified."
+    )
+calendar_error = st.session_state.get("orion920_nse_calendar_error")
+if calendar_error:
+    st.caption(f"NSE calendar refresh: {calendar_error}")
+
 market_stream = None
 stream_state = {"status": "NOT CONFIGURED", "connected": False, "error": None}
 if upstox_token and NIFTY_INSTRUMENT_KEY:
