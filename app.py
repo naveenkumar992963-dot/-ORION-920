@@ -4,7 +4,7 @@ import pandas as pd
 import numpy as np
 from datetime import date, timedelta
 
-from orion920.storage import init_db, load_candles
+from orion920.storage import init_db, load_candles, save_candles
 from orion920.upstox_history import download_history
 from orion920.config import NIFTY_INSTRUMENT_KEY
 from orion920.data_quality import validate_candles
@@ -15,6 +15,7 @@ from orion920.upstox_live import (
     get_option_chain,
     option_chain_to_frame,
     get_ltp,
+    get_intraday_candles,
 )
 
 from orion920.phase2_research import (
@@ -597,7 +598,50 @@ else:
 # LOAD DATA
 # ==================================================
 
-df = load_candles(10000)
+# Collect current-session 1-minute candles from Upstox REST at a conservative
+# 15-second cadence. This is candle polling, not a WebSocket market feed.
+collector_key = "orion920_last_candle_collection"
+collector_error = None
+if upstox_token and NIFTY_INSTRUMENT_KEY:
+    now_ist = pd.Timestamp.now(tz="Asia/Kolkata")
+    last_collection = st.session_state.get(collector_key)
+    due = (
+        last_collection is None
+        or (now_ist - last_collection).total_seconds() >= 15
+    )
+    if due:
+        try:
+            intraday_frame = get_intraday_candles(
+                upstox_token, NIFTY_INSTRUMENT_KEY, interval=1
+            )
+            saved_rows = save_candles(
+                intraday_frame,
+                NIFTY_INSTRUMENT_KEY,
+                "1minute",
+                "upstox_v3_intraday_rest",
+            )
+            st.session_state[collector_key] = now_ist
+            st.session_state["orion920_last_collected_rows"] = saved_rows
+            st.session_state.pop("orion920_candle_collection_error", None)
+        except Exception as exc:
+            collector_error = f"{type(exc).__name__}: {exc}"
+            st.session_state["orion920_candle_collection_error"] = collector_error
+
+collector_error = collector_error or st.session_state.get("orion920_candle_collection_error")
+if collector_error:
+    st.warning(f"Live candle collection unavailable: {collector_error}. Signal freshness checks remain active.")
+elif upstox_token and NIFTY_INSTRUMENT_KEY:
+    st.caption(
+        f"Intraday candle collector: REST polling · last cycle saved "
+        f"{st.session_state.get('orion920_last_collected_rows', 0)} rows. "
+        "This is not a WebSocket feed."
+    )
+
+df = load_candles(
+    10000,
+    instrument_key=NIFTY_INSTRUMENT_KEY or None,
+    interval="1minute",
+)
 
 if df.empty:
 
