@@ -17,6 +17,7 @@ from orion920.upstox_live import (
     option_chain_to_frame,
     get_ltp,
     get_intraday_candles,
+    get_option_lot_size_map,
 )
 
 from orion920.phase2_research import (
@@ -148,7 +149,7 @@ st.warning(
 signal_panel = st.container()
 
 
-def build_top_signal(data, option_frame, option_age_seconds):
+def build_top_signal(data, option_frame, option_age_seconds, lot_size_map=None):
     """Conservative experimental multi-timeframe candidate; never places orders."""
     result = {"signal": "NO TRADE", "reason": "Signal prerequisites not met.", "side": None,
               "strike": None, "premium": None, "entry": None, "stop": None,
@@ -253,12 +254,30 @@ def build_top_signal(data, option_frame, option_age_seconds):
     entry = float(contract["ask_price"])
     # Explicitly provisional display levels, not statistically validated risk parameters.
     stop = round(entry * 0.90, 2)
+    lot_size_map = lot_size_map or {}
+    instrument_key = str(contract.get("instrument_key") or "")
+    lot_size = lot_size_map.get(instrument_key)
+    if not lot_size:
+        result["reason"] = "NO TRADE: verified lot size for the selected option contract is unavailable."
+        return result
     risk = calculate_position_risk(
         capital=32000,
         risk_percent=2.0,
         entry_price=entry,
         stop_price=stop,
+        lot_size=int(lot_size),
     )
+    one_lot_risk = round(risk["risk_per_unit"] * int(lot_size), 2)
+    result["checks"].append(
+        f"Lot size={int(lot_size)}; estimated one-lot stop risk=₹{one_lot_risk:.2f}; "
+        f"risk budget=₹{risk['risk_budget']:.2f}."
+    )
+    if risk["max_lots"] < 1:
+        result["reason"] = (
+            f"NO TRADE: one lot estimated stop risk ₹{one_lot_risk:.2f} "
+            f"exceeds the ₹{risk['risk_budget']:.2f} risk budget (2% of ₹32,000)."
+        )
+        return result
     result.update({
         "signal": f"RESEARCH BUY {side}", "reason": quant.get("reason", "Quantitative research candidate; not a trade recommendation."),
         "side": side, "strike": float(contract["strike"]), "premium": float(contract["ltp"]),
@@ -267,6 +286,7 @@ def build_top_signal(data, option_frame, option_age_seconds):
         "entry": entry, "stop": stop,
         "target1": round(entry * 1.12, 2), "target2": round(entry * 1.20, 2),
         "risk_budget": risk["risk_budget"], "risk_per_unit": risk["risk_per_unit"],
+        "lot_size": int(lot_size), "one_lot_risk": one_lot_risk, "max_lots": risk["max_lots"],
         "max_units_before_lot_rounding": risk["max_units_before_lot_rounding"],
         "confidence": 0,
         "bid": float(contract["bid_price"]), "ask": float(contract["ask_price"]),
@@ -619,6 +639,9 @@ elif expiry_dates:
                 raise UpstoxAPIError("Upstox returned an empty option chain.")
             st.session_state[chain_key] = chain_frame
             st.session_state[chain_expiry_key] = selected_expiry
+            st.session_state["orion920_option_lot_sizes"] = get_option_lot_size_map(
+                upstox_token, NIFTY_INSTRUMENT_KEY, selected_expiry
+            )
             st.session_state[chain_time_key] = now_ist
             st.session_state["orion920_chain_last_attempt"] = now_ist
             st.session_state.pop("orion920_chain_error", None)
@@ -1006,7 +1029,10 @@ try:
     chain_age_for_signal = None
     if cached_fetched_for_signal is not None:
         chain_age_for_signal = (pd.Timestamp.now(tz="Asia/Kolkata") - cached_fetched_for_signal).total_seconds()
-    top_signal = build_top_signal(valid_df, cached_chain_for_signal, chain_age_for_signal)
+    top_signal = build_top_signal(
+        valid_df, cached_chain_for_signal, chain_age_for_signal,
+        st.session_state.get("orion920_option_lot_sizes", {}),
+    )
     if market_open and not ws_healthy:
         top_signal["signal"] = "NO TRADE"
         top_signal["side"] = None
@@ -1036,7 +1062,8 @@ try:
             r1, r2, r3 = st.columns(3)
             r1.metric("Risk budget (2% of ₹32,000)", f"₹{top_signal['risk_budget']:.0f}")
             r2.metric("Risk per option unit at SL", f"₹{top_signal['risk_per_unit']:.2f}")
-            r3.metric("Theoretical max units", str(top_signal["max_units_before_lot_rounding"]))
+            r3.metric("Max lots within risk", str(top_signal["max_lots"]))
+            st.caption(f"Verified lot size: {top_signal['lot_size']} · Estimated risk for one lot: ₹{top_signal['one_lot_risk']:.2f}")
             st.caption("Quantity is before lot-size rounding; verify the current contract lot size, actual fill, brokerage and slippage. The 10% premium stop and 12%/20% targets are still research assumptions, not validated exits.")
         with st.expander("Signal checks / transparency"):
             for check in top_signal["checks"]:
