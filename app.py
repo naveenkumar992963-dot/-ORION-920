@@ -577,7 +577,12 @@ if isinstance(spot_quote, dict):
         m1, m2, m3 = st.columns(3)
         m1.metric("NIFTY 50 LTP", f"₹{float(spot_price):,.2f}", change_text)
         m2.metric("Day Change", f"{float(spot_change):+.2f}" if pd.notna(spot_change) else "N/A")
-        m3.metric("Feed Status", "LIVE WEBSOCKET" if ws_healthy else "STALE / DISCONNECTED")
+        feed_label = (
+            "LIVE WEBSOCKET" if ws_healthy
+            else "MARKET CLOSED · LAST SESSION DATA" if not market_open
+            else "STALE / DISCONNECTED"
+        )
+        m3.metric("Feed Status", feed_label)
         st.caption(
             f"Last WebSocket tick: {spot_fetched_at.strftime('%H:%M:%S')} IST · "
             f"{spot_age_seconds:.1f}s ago · {stream_state.get('ticks_received', 0)} ticks received."
@@ -706,7 +711,10 @@ elif expiry_dates:
         st.dataframe(live_option_frame, width="stretch", hide_index=True)
         st.caption(f"Last option-chain structure refresh: {fetched_at.strftime('%H:%M:%S')} IST · contract LTP/Greeks/bid-ask update from WebSocket where fresh.")
     else:
-        st.info("Waiting for the first automatic option-chain snapshot.")
+        if not market_open:
+            st.info("NSE market is closed. Automatic option-chain snapshots resume during the next market session; no manual refresh is needed.")
+        else:
+            st.info("Waiting for the first automatic option-chain snapshot. Signal remains NO TRADE until a fresh snapshot arrives.")
     chain_error = st.session_state.get("orion920_chain_error")
     if chain_error:
         st.error(f"Option-chain polling failed: {chain_error}")
@@ -757,11 +765,16 @@ collector_error = collector_error or st.session_state.get("orion920_candle_colle
 if collector_error:
     st.warning(f"Live candle collection unavailable: {collector_error}. Signal freshness checks remain active.")
 elif upstox_token and NIFTY_INSTRUMENT_KEY:
-    st.caption(
-        f"Intraday candle collector: REST fallback · last cycle saved "
-        f"{st.session_state.get('orion920_last_collected_rows', 0)} rows. "
-        "WebSocket is preferred; REST candle polling is fallback only."
-    )
+    if not market_open:
+        st.caption("Intraday candle collector is paused outside NSE market hours. It resumes automatically in the next session.")
+    elif ws_healthy:
+        st.caption("Intraday candle collector: WebSocket I1 candles are being stored automatically.")
+    else:
+        st.caption(
+            f"Intraday candle collector: REST fallback · last cycle saved "
+            f"{st.session_state.get('orion920_last_collected_rows', 0)} rows. "
+            "WebSocket is preferred; REST candle polling is fallback only."
+        )
 
 df = load_candles(
     10000,
