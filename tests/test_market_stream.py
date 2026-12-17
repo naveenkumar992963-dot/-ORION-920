@@ -120,6 +120,18 @@ def test_option_subscription_failure_is_reported_without_crashing():
 
     assert added == 0
     state = stream.snapshot()
-    assert state["connected"] is False
-    assert state["status"] == "ERROR"
+    assert state["connected"] is True
+    assert state["status"] == "CONNECTED"
     assert "subscription rejected" in state["error"]
+
+    class WorkingStreamer:
+        def __init__(self):
+            self.calls = []
+
+        def subscribe(self, keys, mode):
+            self.calls.append((keys, mode))
+
+    working = WorkingStreamer()
+    stream._streamer = working
+    assert stream.subscribe_instruments(["NSE_FO|TEST"]) == 1
+    assert working.calls == [(["NSE_FO|TEST"], "full")]
