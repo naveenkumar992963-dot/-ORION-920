@@ -151,3 +151,37 @@ def get_ltp(token: str, instrument_keys: list[str]) -> dict:
         params={"instrument_key": ",".join(instrument_keys)},
     )
     return payload.get("data") or {}
+
+
+def get_intraday_candles(token: str, instrument_key: str, interval: int = 1):
+    """Fetch current-session OHLCV candles using Upstox History V3."""
+    if not instrument_key:
+        raise UpstoxAPIError("NIFTY_INSTRUMENT_KEY is not configured.")
+    if not isinstance(interval, int) or not 1 <= interval <= 300:
+        raise ValueError("Intraday minute interval must be between 1 and 300.")
+    from urllib.parse import quote
+    safe_key = quote(instrument_key, safe="")
+    payload = _get(
+        f"/v3/historical-candle/intraday/{safe_key}/minutes/{interval}",
+        token,
+    )
+    candles = (payload.get("data") or {}).get("candles") or []
+    import pandas as pd
+    rows = []
+    for candle in candles:
+        if not isinstance(candle, (list, tuple)) or len(candle) < 6:
+            continue
+        rows.append({
+            "timestamp": pd.to_datetime(candle[0], errors="coerce"),
+            "open": candle[1],
+            "high": candle[2],
+            "low": candle[3],
+            "close": candle[4],
+            "volume": candle[5],
+            "open_interest": candle[6] if len(candle) > 6 else None,
+        })
+    frame = pd.DataFrame(rows)
+    if not frame.empty:
+        frame = frame.dropna(subset=["timestamp", "open", "high", "low", "close"])
+        frame = frame.sort_values("timestamp").drop_duplicates("timestamp")
+    return frame
