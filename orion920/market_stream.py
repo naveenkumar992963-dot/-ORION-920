@@ -37,8 +37,40 @@ class UpstoxMarketStream:
         self._subscribed_keys = {instrument_key}
 
     def snapshot(self) -> dict[str, Any]:
+        """Return a point-in-time view with stale market data excluded."""
+        now = pd.Timestamp.now(tz="Asia/Kolkata")
         with self._lock:
-            return dict(self._state)
+            state = dict(self._state)
+            raw_quotes = dict(self._state.get("option_quotes") or {})
+        fresh_quotes = {}
+        for key, quote in raw_quotes.items():
+            try:
+                received = pd.Timestamp(quote.get("received_at"))
+                if received.tzinfo is None:
+                    received = received.tz_localize("Asia/Kolkata")
+                else:
+                    received = received.tz_convert("Asia/Kolkata")
+                age = (now - received).total_seconds()
+                if 0 <= age <= 15:
+                    fresh_quotes[key] = {**quote, "quote_age_seconds": age}
+            except (TypeError, ValueError):
+                continue
+        state["option_quotes"] = fresh_quotes
+        state["stale_option_quotes_dropped"] = len(raw_quotes) - len(fresh_quotes)
+        tick_at = state.get("last_tick_at")
+        try:
+            tick = pd.Timestamp(tick_at)
+            if tick.tzinfo is None:
+                tick = tick.tz_localize("Asia/Kolkata")
+            else:
+                tick = tick.tz_convert("Asia/Kolkata")
+            tick_age = (now - tick).total_seconds()
+            state["spot_age_seconds"] = tick_age
+            state["spot_fresh"] = bool(0 <= tick_age <= 10)
+        except (TypeError, ValueError):
+            state["spot_age_seconds"] = None
+            state["spot_fresh"] = False
+        return state
 
     def _set(self, **values):
         with self._lock:
@@ -168,7 +200,13 @@ class UpstoxMarketStream:
             streamer = self._streamer
             connected = bool(self._state.get("connected"))
             if new_keys and connected and streamer is not None:
-                streamer.subscribe(new_keys, "full")
+                try:
+                    streamer.subscribe(new_keys, "full")
+                except Exception as exc:
+                    self._state["error"] = f"Option subscription failed: {exc}"[:500]
+                    self._state["status"] = "ERROR"
+                    self._state["connected"] = False
+                    return 0
         return len(new_keys)
 
     def start(self):
