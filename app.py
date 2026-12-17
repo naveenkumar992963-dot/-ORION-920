@@ -105,6 +105,8 @@ from orion920.phase3_final_readiness import (
 )
 
 from orion920.quant_strategy import evaluate_quant_strategy
+from orion920.multi_timeframe import evaluate_multi_timeframe
+from orion920.risk_engine import calculate_position_risk
 
 
 # ==================================================
@@ -179,6 +181,17 @@ def build_top_signal(data, option_frame, option_age_seconds):
     if quant.get("status") != "RESEARCH_CANDIDATE":
         result["reason"] = quant.get("reason", "Quantitative model did not pass research gates.")
         return result
+
+    mtf = evaluate_multi_timeframe(d)
+    for timeframe, frame_result in mtf["timeframes"].items():
+        result["checks"].append(
+            f"{timeframe}: status={frame_result.get('status')}, "
+            f"side={frame_result.get('side')}, "
+            f"holdout={frame_result.get('holdout_accuracy')}"
+        )
+    if mtf.get("status") != "CONFIRMED":
+        result["reason"] = mtf.get("reason", "Multi-timeframe confirmation failed.")
+        return result
     side = quant["side"]
     result["checks"].append("Decision source: chronological Ridge regression + volatility/regime gate; EMA crossover is not used as the primary signal.")
 
@@ -232,13 +245,22 @@ def build_top_signal(data, option_frame, option_age_seconds):
     contract = candidates.iloc[0]
     entry = float(contract["ask_price"])
     # Explicitly provisional display levels, not statistically validated risk parameters.
+    stop = round(entry * 0.90, 2)
+    risk = calculate_position_risk(
+        capital=32000,
+        risk_percent=2.0,
+        entry_price=entry,
+        stop_price=stop,
+    )
     result.update({
-        "signal": f"EXPERIMENTAL BUY {side}", "reason": quant.get("reason", "Quantitative research candidate; not a trade recommendation."),
+        "signal": f"RESEARCH BUY {side}", "reason": quant.get("reason", "Quantitative research candidate; not a trade recommendation."),
         "side": side, "strike": float(contract["strike"]), "premium": float(contract["ltp"]),
         "test_accuracy": quant.get("holdout_accuracy"), "test_mae": quant.get("holdout_mae"),
         "predicted_return": quant.get("predicted_return"), "regime": quant.get("regime", "UNCLASSIFIED"),
-        "entry": entry, "stop": round(entry * 0.90, 2),
+        "entry": entry, "stop": stop,
         "target1": round(entry * 1.12, 2), "target2": round(entry * 1.20, 2),
+        "risk_budget": risk["risk_budget"], "risk_per_unit": risk["risk_per_unit"],
+        "max_units_before_lot_rounding": risk["max_units_before_lot_rounding"],
         "confidence": 0,
         "bid": float(contract["bid_price"]), "ask": float(contract["ask_price"]),
         "delta": float(contract["delta"]), "spread_pct": float(contract["spread_pct"] * 100),
@@ -980,12 +1002,12 @@ try:
     top_signal = build_top_signal(valid_df, cached_chain_for_signal, chain_age_for_signal)
     with signal_panel:
         st.divider()
-        st.header("ORION-920 · LIVE SIGNAL")
-        st.caption("Experimental research candidate only · Manual execution · No orders are placed")
+        st.header("ORION-920 · MULTI-TIMEFRAME RESEARCH SIGNAL")
+        st.caption("Research candidate only · 1M/3M/5M confirmation · Manual execution · No orders are placed")
         if top_signal["signal"] == "NO TRADE":
             st.error("NO TRADE")
         else:
-            st.warning(top_signal["signal"] + " — UNVALIDATED")
+            st.success(top_signal["signal"] + " — 1M/3M/5M ALIGNED; PAPER VALIDATION REQUIRED")
         st.write(top_signal["reason"])
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Holdout directional accuracy", f"{top_signal['test_accuracy']:.1%}" if top_signal.get('test_accuracy') is not None else "N/A")
@@ -993,9 +1015,15 @@ try:
         c3.metric("Option LTP", f"₹{top_signal['premium']:.2f}" if top_signal["premium"] is not None else "N/A")
         c4.metric("Entry (ask)", f"₹{top_signal['entry']:.2f}" if top_signal["entry"] is not None else "N/A")
         c5, c6, c7 = st.columns(3)
-        c5.metric("Provisional SL", f"₹{top_signal['stop']:.2f}" if top_signal["stop"] is not None else "N/A")
-        c6.metric("Provisional T1", f"₹{top_signal['target1']:.2f}" if top_signal["target1"] is not None else "N/A")
-        c7.metric("Provisional T2", f"₹{top_signal['target2']:.2f}" if top_signal["target2"] is not None else "N/A")
+        c5.metric("Research SL", f"₹{top_signal['stop']:.2f}" if top_signal["stop"] is not None else "N/A")
+        c6.metric("Research T1", f"₹{top_signal['target1']:.2f}" if top_signal["target1"] is not None else "N/A")
+        c7.metric("Research T2", f"₹{top_signal['target2']:.2f}" if top_signal["target2"] is not None else "N/A")
+        if top_signal.get("risk_budget") is not None:
+            r1, r2, r3 = st.columns(3)
+            r1.metric("Risk budget (2% of ₹32,000)", f"₹{top_signal['risk_budget']:.0f}")
+            r2.metric("Risk per option unit at SL", f"₹{top_signal['risk_per_unit']:.2f}")
+            r3.metric("Theoretical max units", str(top_signal["max_units_before_lot_rounding"]))
+            st.caption("Quantity is before lot-size rounding; verify the current contract lot size, actual fill, brokerage and slippage. The 10% premium stop and 12%/20% targets are still research assumptions, not validated exits.")
         with st.expander("Signal checks / transparency"):
             for check in top_signal["checks"]:
                 st.write("• " + check)
