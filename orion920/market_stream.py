@@ -30,9 +30,11 @@ class UpstoxMarketStream:
             "previous_close": None,
             "error": None,
             "ticks_received": 0,
+            "option_quotes": {},
         }
         self._streamer = None
         self._started = False
+        self._subscribed_keys = {instrument_key}
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -68,6 +70,38 @@ class UpstoxMarketStream:
         if not isinstance(message, dict):
             return
         feeds = message.get("feeds") or {}
+        option_updates = {}
+        for key, option_feed in feeds.items():
+            if key == self.instrument_key:
+                continue
+            full_option = (option_feed or {}).get("fullFeed") or {}
+            market = full_option.get("marketFF") or {}
+            first = (option_feed or {}).get("firstLevelWithGreeks") or {}
+            option_ltpc = market.get("ltpc") or first.get("ltpc") or (option_feed or {}).get("ltpc") or {}
+            greeks = market.get("optionGreeks") or first.get("optionGreeks") or {}
+            levels = (market.get("marketLevel") or {}).get("bidAskQuote") or []
+            best = levels[0] if levels else {}
+            if option_ltpc.get("ltp") is not None:
+                option_updates[key] = {
+                    "ltp": option_ltpc.get("ltp"),
+                    "bid_price": best.get("bidP"),
+                    "bid_qty": best.get("bidQ"),
+                    "ask_price": best.get("askP"),
+                    "ask_qty": best.get("askQ"),
+                    "oi": market.get("oi", first.get("oi")),
+                    "volume": market.get("vtt", first.get("vtt")),
+                    "iv": market.get("iv", first.get("iv")),
+                    "delta": greeks.get("delta"),
+                    "gamma": greeks.get("gamma"),
+                    "theta": greeks.get("theta"),
+                    "vega": greeks.get("vega"),
+                    "received_at": now.isoformat(),
+                }
+        if option_updates:
+            with self._lock:
+                current = dict(self._state.get("option_quotes") or {})
+                current.update(option_updates)
+                self._state["option_quotes"] = current
         feed = feeds.get(self.instrument_key) or {}
         full = feed.get("fullFeed") or {}
         index_feed = full.get("indexFF") or {}
@@ -118,6 +152,18 @@ class UpstoxMarketStream:
                 )
             except Exception as exc:
                 self._set(error=f"Candle persistence error: {exc}"[:500])
+
+    def subscribe_instruments(self, instrument_keys: list[str]):
+        """Subscribe option contracts to the same V3 stream; repeated calls are idempotent."""
+        keys = {str(key) for key in (instrument_keys or []) if key and str(key) != self.instrument_key}
+        with self._lock:
+            new_keys = sorted(keys - self._subscribed_keys)
+            streamer = self._streamer
+            connected = bool(self._state.get("connected"))
+            if new_keys and connected and streamer is not None:
+                streamer.subscribe(new_keys, "full")
+                self._subscribed_keys.update(new_keys)
+        return len(new_keys)
 
     def start(self):
         with self._lock:
