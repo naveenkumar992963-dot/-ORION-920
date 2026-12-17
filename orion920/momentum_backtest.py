@@ -52,11 +52,16 @@ def run_momentum_event_study(data: pd.DataFrame, horizon_minutes: int = 10,
         history = d.iloc[i - 20:i + 1]
         future = d.iloc[i + 1:i + 1 + horizon_minutes]
         # No signal or outcome may bridge missing minutes or an overnight boundary.
+        complete_window = d.iloc[i - 20:i + 1 + horizon_minutes]
+        local_time = row["timestamp"].tz_convert(TZ)
+        minute_of_day = local_time.hour * 60 + local_time.minute
+        # Restrict analysis to the NSE regular session and require every
+        # minute across the history-to-outcome boundary to be present.
         if (len(future) != horizon_minutes
                 or not (history["session"] == row["session"]).all()
                 or not (future["session"] == row["session"]).all()
-                or not _contiguous_one_minute(history)
-                or not _contiguous_one_minute(future)):
+                or not (minute_of_day >= 9 * 60 + 15 and minute_of_day < 15 * 60 + 30)
+                or not _contiguous_one_minute(complete_window)):
             continue
 
         prior = d.iloc[i - 20:i]
