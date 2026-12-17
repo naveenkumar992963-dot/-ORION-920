@@ -205,3 +205,12 @@ def get_intraday_candles(token: str, instrument_key: str, interval: int = 1):
         frame = frame.dropna(subset=["timestamp", "open", "high", "low", "close"])
         frame = frame.sort_values("timestamp").drop_duplicates("timestamp")
     return frame
+
+
+def get_market_holidays(token: str) -> list[dict]:
+    """Fetch the current-year exchange holiday and special-session calendar."""
+    payload = _get("/v2/market/holidays", token)
+    data = payload.get("data") or []
+    if not isinstance(data, list):
+        raise UpstoxAPIError("Unexpected market-holiday response format.")
+    return data
