@@ -55,3 +55,13 @@ def test_future_data_is_used_only_for_outcome_not_alert_side():
 
     # Alert count is determined by the same historical signal rule, not future labels.
     assert revised["alerts"] == baseline["alerts"]
+
+
+def test_gap_immediately_after_signal_bar_invalidates_window():
+    data = _candles()
+    baseline = run_momentum_event_study(data, horizon_minutes=10)
+    # Remove the minute immediately after the first eligible signal bar.
+    with_boundary_gap = data.drop(index=21).reset_index(drop=True)
+    revised = run_momentum_event_study(with_boundary_gap, horizon_minutes=10)
+
+    assert revised["bars"] < baseline["bars"]
