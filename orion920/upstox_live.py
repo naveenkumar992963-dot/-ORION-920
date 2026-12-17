@@ -84,6 +84,26 @@ def get_expiry_dates(token: str, underlying_key: str) -> list[str]:
     return sorted(expiries)
 
 
+def get_option_lot_size_map(token: str, underlying_key: str, expiry_date: str) -> dict[str, int]:
+    """Return verified lot sizes keyed by option instrument key for one expiry."""
+    payload = _get(
+        "/v2/option/contract",
+        token,
+        params={"instrument_key": underlying_key, "expiry_date": expiry_date},
+    )
+    contracts = payload.get("data") or []
+    result = {}
+    for item in contracts:
+        key = item.get("instrument_key")
+        try:
+            lot_size = int(item.get("lot_size"))
+        except (TypeError, ValueError):
+            continue
+        if key and lot_size > 0:
+            result[str(key)] = lot_size
+    return result
+
+
 def get_option_chain(token: str, underlying_key: str, expiry_date: str) -> list[dict]:
     # Upstox expects YYYY-MM-DD for expiry_date.
     payload = _get(
