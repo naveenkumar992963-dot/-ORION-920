@@ -215,3 +215,63 @@ def evaluate_quant_strategy(
         )
     return out
     
+
+
+
+def detect_momentum_alert(data: pd.DataFrame) -> dict:
+    """Detect unusually strong price expansion/breakout for an early watch alert.
+
+    This is an alert only, not a trade entry. It intentionally does not require
+    the slower 1M/3M/5M research models to agree, so sudden moves are surfaced
+    sooner. Uses completed candles and price-only inputs (index volume may be 0).
+    """
+    out = {"active": False, "side": None, "reason": "No exceptional price expansion detected.",
+           "move_pct": None, "move_points": None}
+    if not isinstance(data, pd.DataFrame) or len(data) < 25:
+        out["reason"] = "Momentum watch needs at least 25 candles."
+        return out
+    d = _prepare_ohlcv(data)
+    now = pd.Timestamp.now(tz="Asia/Kolkata")
+    d = d.loc[d["timestamp"] + pd.Timedelta(minutes=1) <= now].copy()
+    if len(d) < 25:
+        out["reason"] = "Not enough completed candles for momentum watch."
+        return out
+    # Only compare the current completed bar against preceding bars.
+    close = d["close"].astype(float)
+    high = d["high"].astype(float)
+    low = d["low"].astype(float)
+    last = d.iloc[-1]
+    previous = d.iloc[-21:-1]
+    if len(previous) < 20 or float(last["close"]) <= 0:
+        out["reason"] = "Insufficient prior range for breakout comparison."
+        return out
+    move_points = float(close.iloc[-1] - close.iloc[-4])
+    move_pct = move_points / float(close.iloc[-4]) if float(close.iloc[-4]) > 0 else 0.0
+    recent_returns = np.log(close / close.shift(1)).dropna().iloc[-21:-1]
+    sigma = float(recent_returns.std()) if len(recent_returns) >= 10 else 0.0
+    dynamic_threshold = max(0.0010, 1.5 * sigma * np.sqrt(3.0))
+    prior_high = float(previous["high"].max())
+    prior_low = float(previous["low"].min())
+    breakout_up = float(last["close"]) > prior_high
+    breakout_down = float(last["close"]) < prior_low
+    impulse_up = move_pct >= dynamic_threshold
+    impulse_down = move_pct <= -dynamic_threshold
+    if breakout_up or impulse_up:
+        side = "CE"
+        reasons = []
+        if breakout_up:
+            reasons.append("closed above prior 20-minute high")
+        if impulse_up:
+            reasons.append(f"3-minute rise {move_pct:.2%} exceeded volatility threshold {dynamic_threshold:.2%}")
+    elif breakout_down or impulse_down:
+        side = "PE"
+        reasons = []
+        if breakout_down:
+            reasons.append("closed below prior 20-minute low")
+        if impulse_down:
+            reasons.append(f"3-minute fall {move_pct:.2%} exceeded volatility threshold {dynamic_threshold:.2%}")
+    else:
+        return out
+    out.update({"active": True, "side": side, "move_pct": move_pct,
+                "move_points": move_points, "reason": "; ".join(reasons)})
+    return out
