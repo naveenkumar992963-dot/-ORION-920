@@ -28,6 +28,9 @@ def _completed_bars(data: pd.DataFrame, minutes: int) -> pd.DataFrame:
         d[col] = pd.to_numeric(d[col], errors="coerce")
     d = d.dropna(subset=["timestamp", "open", "high", "low", "close"])
     d = d.sort_values("timestamp").drop_duplicates("timestamp")
+    # Never use the still-forming 1-minute candle as a completed 3m/5m bar.
+    now = pd.Timestamp.now(tz=TZ)
+    d = d.loc[d["timestamp"] + pd.Timedelta(minutes=1) <= now].copy()
     frames = []
     for _, day in d.groupby(d["timestamp"].dt.date, sort=True):
         day = day.set_index("timestamp")
