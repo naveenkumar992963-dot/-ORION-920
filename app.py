@@ -281,19 +281,33 @@ def build_top_signal(data, option_frame, option_age_seconds, lot_size_map=None):
         lot_size=int(lot_size),
     )
     one_lot_risk = round(risk["risk_per_unit"] * int(lot_size), 2)
+    # Show the selected contract and its indicative levels even when the risk
+    # gate blocks execution; the status remains NO TRADE in that case.
+    result.update({
+        "side": side, "strike": float(contract["strike"]), "premium": float(contract["ltp"]),
+        "entry": entry, "stop": stop,
+        "target1": round(entry * 1.12, 2), "target2": round(entry * 1.20, 2),
+        "risk_budget": risk["risk_budget"], "risk_per_unit": risk["risk_per_unit"],
+        "lot_size": int(lot_size), "one_lot_risk": one_lot_risk, "max_lots": risk["max_lots"],
+        "max_units_before_lot_rounding": risk["max_units_before_lot_rounding"],
+        "bid": float(contract["bid_price"]), "ask": float(contract["ask_price"]),
+        "delta": float(contract["delta"]), "spread_pct": float(contract["spread_pct"] * 100),
+        "volume": int(contract["volume"]), "oi": int(contract["oi"]),
+        "selection_method": "Highest rule-based score: |Delta| near 0.50 + tighter spread + stronger volume/OI; nearest strike is not the selection rule.",
+    })
     result["checks"].append(
         f"Lot size={int(lot_size)}; estimated one-lot stop risk=₹{one_lot_risk:.2f}; "
         f"risk budget=₹{risk['risk_budget']:.2f}."
     )
     if risk["max_lots"] < 1:
         result["reason"] = (
-            f"NO TRADE: one lot estimated stop risk ₹{one_lot_risk:.2f} "
-            f"exceeds the ₹{risk['risk_budget']:.2f} risk budget (2% of ₹32,000)."
+            f"NO TRADE: {side} {float(contract['strike']):g} candidate identified, "
+            f"but one lot risk ₹{one_lot_risk:.2f} exceeds ₹{risk['risk_budget']:.2f} budget. "
+            "Candidate levels below are informational only; risk gate blocks entry."
         )
         return result
     result.update({
         "signal": f"RESEARCH BUY {side}", "reason": quant.get("reason", "Quantitative research candidate; not a trade recommendation."),
-        "side": side, "strike": float(contract["strike"]), "premium": float(contract["ltp"]),
         "test_accuracy": quant.get("holdout_accuracy"), "test_mae": quant.get("holdout_mae"),
         "predicted_return": quant.get("predicted_return"), "regime": quant.get("regime", "UNCLASSIFIED"),
         "entry": entry, "stop": stop,
@@ -1154,15 +1168,22 @@ try:
             st.error("NO TRADE")
             st.write(top_signal["reason"])
             st.caption(f"Early-move monitor: {momentum_watch.get('reason', 'Inactive')}")
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Holdout directional accuracy", f"{top_signal['test_accuracy']:.1%}" if top_signal.get('test_accuracy') is not None else "N/A")
-        c2.metric("Best-scored Strike", str(top_signal["strike"]) if top_signal["strike"] is not None else "N/A")
-        c3.metric("Option LTP", f"₹{top_signal['premium']:.2f}" if top_signal["premium"] is not None else "N/A")
-        c4.metric("Entry (ask)", f"₹{top_signal['entry']:.2f}" if top_signal["entry"] is not None else "N/A")
-        c5, c6, c7 = st.columns(3)
-        c5.metric("Research SL", f"₹{top_signal['stop']:.2f}" if top_signal["stop"] is not None else "N/A")
-        c6.metric("Research T1", f"₹{top_signal['target1']:.2f}" if top_signal["target1"] is not None else "N/A")
-        c7.metric("Research T2", f"₹{top_signal['target2']:.2f}" if top_signal["target2"] is not None else "N/A")
+        st.subheader("Signal details · CE / PE")
+        d1, d2, d3, d4 = st.columns(4)
+        d1.metric("Direction", str(top_signal.get("side") or "—"))
+        d2.metric("Selected strike", str(top_signal["strike"]) if top_signal["strike"] is not None else "—")
+        d3.metric("Option LTP", f"₹{top_signal['premium']:.2f}" if top_signal["premium"] is not None else "—")
+        d4.metric("Entry price (Ask)", f"₹{top_signal['entry']:.2f}" if top_signal["entry"] is not None else "—")
+        p1, p2, p3 = st.columns(3)
+        p1.metric("Stop Loss", f"₹{top_signal['stop']:.2f}" if top_signal["stop"] is not None else "—")
+        p2.metric("Target 1 · provisional", f"₹{top_signal['target1']:.2f}" if top_signal["target1"] is not None else "—")
+        p3.metric("Target 2 · provisional", f"₹{top_signal['target2']:.2f}" if top_signal["target2"] is not None else "—")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Holdout directional accuracy", f"{top_signal['test_accuracy']:.1%}" if top_signal.get('test_accuracy') is not None else "N/A")
+        m2.metric("Best-contract bid", f"₹{top_signal['bid']:.2f}" if top_signal.get("bid") is not None else "—")
+        m3.metric("Best-contract ask", f"₹{top_signal['ask']:.2f}" if top_signal.get("ask") is not None else "—")
+        if top_signal.get("strike") is not None and top_signal.get("signal") == "NO TRADE":
+            st.caption("Candidate levels only — the entry gate has NOT approved a trade. Do not place an order.")
         if top_signal.get("risk_budget") is not None:
             r1, r2, r3 = st.columns(3)
             r1.metric("Risk budget (2% of ₹32,000)", f"₹{top_signal['risk_budget']:.0f}")
