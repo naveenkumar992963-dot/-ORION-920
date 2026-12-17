@@ -1069,7 +1069,7 @@ try:
     if cached_fetched_for_signal is not None:
         chain_age_for_signal = (pd.Timestamp.now(tz="Asia/Kolkata") - cached_fetched_for_signal).total_seconds()
     top_signal = build_top_signal(
-        valid_df, cached_chain_for_signal, chain_age_for_signal,
+        valid_df, live_option_frame, chain_age_for_signal,
         st.session_state.get("orion920_option_lot_sizes", {}),
     )
     if market_open and not ws_healthy:
