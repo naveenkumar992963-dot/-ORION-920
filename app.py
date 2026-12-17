@@ -105,7 +105,7 @@ from orion920.phase3_final_readiness import (
     assess_final_readiness,
 )
 
-from orion920.quant_strategy import evaluate_quant_strategy
+from orion920.quant_strategy import evaluate_quant_strategy, detect_momentum_alert
 from orion920.multi_timeframe import evaluate_multi_timeframe
 from orion920.risk_engine import calculate_position_risk
 from orion920.market_stream import UpstoxMarketStream
@@ -1092,6 +1092,12 @@ try:
         valid_df, live_option_frame, chain_age_for_signal,
         st.session_state.get("orion920_option_lot_sizes", {}),
     )
+    momentum_watch = (
+        detect_momentum_alert(valid_df)
+        if market_open and ws_healthy else
+        {"active": False, "side": None,
+         "reason": "Momentum watch waits for a healthy live feed during market hours."}
+    )
     if market_open and not ws_healthy:
         top_signal["signal"] = "NO TRADE"
         top_signal["side"] = None
@@ -1108,6 +1114,14 @@ try:
         else:
             st.success(top_signal["signal"] + " — 1M/3M/5M ALIGNED; PAPER VALIDATION REQUIRED")
         st.write(top_signal["reason"])
+        if momentum_watch.get("active"):
+            st.warning(
+                f"MOMENTUM ALERT · {momentum_watch['side']} watch — "
+                f"{momentum_watch['reason']}. This is an early warning, not an entry signal; "
+                "wait for option liquidity, spread and risk checks."
+            )
+        else:
+            st.caption(f"Momentum watch: {momentum_watch.get('reason', 'Inactive')}")
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Holdout directional accuracy", f"{top_signal['test_accuracy']:.1%}" if top_signal.get('test_accuracy') is not None else "N/A")
         c2.metric("Best-scored Strike", str(top_signal["strike"]) if top_signal["strike"] is not None else "N/A")
