@@ -217,13 +217,14 @@ def build_top_signal(data, option_frame, option_age_seconds, lot_size_map=None):
         return result
     spot = float(spot_values.iloc[-1])
     candidates = option_frame[option_frame["side"].astype(str).str.upper() == side].copy()
-    for col in ("strike", "ltp", "bid_price", "ask_price", "volume", "oi", "delta"):
+    for col in ("strike", "ltp", "bid_price", "ask_price", "volume", "oi", "delta", "quote_age_seconds"):
         if col not in candidates.columns:
             result["reason"] = f"Option chain is missing required field: {col}."
             return result
         candidates[col] = pd.to_numeric(candidates[col], errors="coerce")
-    candidates = candidates.dropna(subset=["strike", "ltp", "bid_price", "ask_price", "volume", "oi", "delta"])
-    candidates = candidates[(candidates["bid_price"] > 0)
+    candidates = candidates.dropna(subset=["strike", "ltp", "bid_price", "ask_price", "volume", "oi", "delta", "quote_age_seconds"])
+    candidates = candidates[(candidates["quote_age_seconds"] <= 15)
+                            & (candidates["bid_price"] > 0)
                             & (candidates["ask_price"] > candidates["bid_price"])
                             & (candidates["ltp"] > 0)
                             & (candidates["volume"] > 0)
@@ -657,14 +658,48 @@ elif expiry_dates:
     fetched_at = st.session_state.get(chain_time_key)
     if isinstance(cached_chain, pd.DataFrame) and not cached_chain.empty and cached_expiry == selected_expiry:
         live_option_frame = cached_chain.copy()
+        if market_stream is not None and "instrument_key" in live_option_frame.columns:
+            market_stream.subscribe_instruments(
+                live_option_frame["instrument_key"].dropna().astype(str).tolist()
+            )
+            option_quotes = market_stream.snapshot().get("option_quotes") or {}
+            if option_quotes:
+                ws_frame = pd.DataFrame.from_dict(option_quotes, orient="index")
+                ws_frame.index.name = "instrument_key"
+                ws_frame = ws_frame.reset_index()
+                live_option_frame = live_option_frame.merge(
+                    ws_frame, on="instrument_key", how="left", suffixes=("", "_ws")
+                )
+                for field in (
+                    "ltp", "bid_price", "bid_qty", "ask_price", "ask_qty",
+                    "oi", "volume", "iv", "delta", "gamma", "theta", "vega",
+                ):
+                    ws_field = f"{field}_ws"
+                    if ws_field in live_option_frame.columns:
+                        live_option_frame[field] = live_option_frame[ws_field].combine_first(
+                            live_option_frame[field]
+                        )
+                if "received_at" in live_option_frame.columns:
+                    received = pd.to_datetime(
+                        live_option_frame["received_at"], errors="coerce"
+                    )
+                    live_option_frame["quote_age_seconds"] = (
+                        pd.Timestamp.now(tz="Asia/Kolkata") - received
+                    ).dt.total_seconds()
+                else:
+                    live_option_frame["quote_age_seconds"] = pd.NA
+            else:
+                live_option_frame["quote_age_seconds"] = pd.NA
+        else:
+            live_option_frame["quote_age_seconds"] = pd.NA
         age_seconds = (now_ist - fetched_at).total_seconds() if fetched_at is not None else None
         option_chain_available = age_seconds is not None and 0 <= age_seconds <= 20
         if option_chain_available:
-            st.success(f"Option chain automatically updating · {selected_expiry}.")
+            st.success(f"Option chain · {selected_expiry} · WebSocket contract quotes + 15-second REST snapshot.")
         else:
             st.warning("Option-chain snapshot is stale. Signal status must remain NO TRADE.")
         st.dataframe(live_option_frame, width="stretch", hide_index=True)
-        st.caption(f"Last option-chain update: {fetched_at.strftime('%H:%M:%S')} IST · automatic 15-second REST polling.")
+        st.caption(f"Last option-chain structure refresh: {fetched_at.strftime('%H:%M:%S')} IST · contract LTP/Greeks/bid-ask update from WebSocket where fresh.")
     else:
         st.info("Waiting for the first automatic option-chain snapshot.")
     chain_error = st.session_state.get("orion920_chain_error")
