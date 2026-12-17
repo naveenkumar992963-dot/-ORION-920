@@ -6,3 +6,4 @@ streamlit>=1.40.0
 pytest>=8.0.0
 
 streamlit-autorefresh>=1.0.1
+upstox-python-sdk>=2.23.0
