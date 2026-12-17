@@ -106,6 +106,7 @@ from orion920.phase3_final_readiness import (
 )
 
 from orion920.quant_strategy import evaluate_quant_strategy, detect_momentum_alert
+from orion920.momentum_backtest import run_momentum_event_study
 from orion920.multi_timeframe import evaluate_multi_timeframe
 from orion920.risk_engine import calculate_position_risk
 from orion920.market_stream import UpstoxMarketStream
@@ -1143,6 +1144,33 @@ try:
                 st.write("• " + check)
             st.caption("SL 10% and targets 12%/20% remain provisional and unvalidated. Holdout directional accuracy is historical test performance, not a calibrated live probability.")
         st.warning("Do not use this experimental panel for live trades. Require independent backtesting, paper trading, slippage testing and live-feed validation first.")
+
+    # Historical momentum event study: spot-only detection/capture metrics.
+    with st.expander("Momentum Alert · Historical Big-Move Backtest", expanded=False):
+        st.caption("Uses completed historical NIFTY 1-minute candles. Alert rules use past data only; future bars label outcomes only.")
+        h1, h2 = st.columns(2)
+        horizon = h1.selectbox("Outcome window (minutes)", [5, 10, 15], index=1, key="momentum_bt_horizon")
+        move_threshold = h2.selectbox("Big move threshold (NIFTY points)", [20, 30, 40, 50], index=1, key="momentum_bt_points")
+        study = run_momentum_event_study(valid_df, horizon_minutes=int(horizon), big_move_points=float(move_threshold))
+        st.info(study["message"])
+        if study["status"] == "COMPLETE":
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Historical alerts", study["alerts"])
+            m2.metric("Big-move events", study["big_moves"])
+            m3.metric("Big moves captured", f'{study["captured_moves"]}/{study["big_moves"]}')
+            m4.metric("Big moves missed", study["missed_moves"])
+            m5, m6 = st.columns(2)
+            m5.metric("Move capture rate", f'{study["move_capture_pct"]:.1f}%' if study["move_capture_pct"] is not None else "N/A")
+            m6.metric("Alert precision", f'{study["alert_precision_pct"]:.1f}%' if study["alert_precision_pct"] is not None else "N/A")
+            st.caption("Capture rate = share of non-overlapping large spot moves with a same-direction alert in the preceding window. Precision = share of alerts followed by a same-direction large excursion. Neither is a live win rate.")
+            if not study["events"].empty:
+                st.write("Examples of missed large moves")
+                st.dataframe(study["events"], use_container_width=True, hide_index=True)
+            else:
+                st.success("No missed large moves in this selected historical sample and threshold.")
+        else:
+            st.warning(study["message"])
+
 
 
     # ==================================================
