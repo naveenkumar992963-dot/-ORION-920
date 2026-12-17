@@ -633,8 +633,11 @@ if upstox_token and NIFTY_INSTRUMENT_KEY:
     now_ist = pd.Timestamp.now(tz="Asia/Kolkata")
     last_collection = st.session_state.get(collector_key)
     due = (
-        last_collection is None
-        or (now_ist - last_collection).total_seconds() >= 15
+        market_open
+        and (
+            last_collection is None
+            or (now_ist - last_collection).total_seconds() >= 15
+        )
     )
     if due:
         try:
