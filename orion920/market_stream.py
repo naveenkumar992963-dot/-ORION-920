@@ -196,17 +196,18 @@ class UpstoxMarketStream:
         keys = {str(key) for key in (instrument_keys or []) if key and str(key) != self.instrument_key}
         with self._lock:
             new_keys = sorted(keys - self._subscribed_keys)
-            self._subscribed_keys.update(new_keys)
             streamer = self._streamer
             connected = bool(self._state.get("connected"))
             if new_keys and connected and streamer is not None:
                 try:
                     streamer.subscribe(new_keys, "full")
                 except Exception as exc:
+                    # Keep failed keys pending so the next dashboard poll retries them.
                     self._state["error"] = f"Option subscription failed: {exc}"[:500]
-                    self._state["status"] = "ERROR"
-                    self._state["connected"] = False
                     return 0
+                self._subscribed_keys.update(new_keys)
+            elif new_keys and (not connected or streamer is None):
+                self._subscribed_keys.update(new_keys)
         return len(new_keys)
 
     def start(self):
