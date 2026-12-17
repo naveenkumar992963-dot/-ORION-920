@@ -75,3 +75,51 @@ def test_non_dict_message_is_ignored_safely():
     state = stream.snapshot()
     assert state["ticks_received"] == 0
     assert state["last_message_at"] is not None
+
+
+def test_snapshot_drops_stale_option_quotes_and_reports_spot_freshness():
+    stream = market_stream.UpstoxMarketStream("token", "NSE_INDEX|Nifty 50")
+    now = pd.Timestamp.now(tz="Asia/Kolkata")
+    stream._set(
+        last_tick_at=(now - pd.Timedelta(seconds=3)).isoformat(),
+        option_quotes={
+            "FRESH": {"ltp": 100, "received_at": now.isoformat()},
+            "STALE": {"ltp": 90, "received_at": (now - pd.Timedelta(seconds=20)).isoformat()},
+        },
+    )
+
+    state = stream.snapshot()
+
+    assert state["spot_fresh"] is True
+    assert state["spot_age_seconds"] <= 10
+    assert set(state["option_quotes"]) == {"FRESH"}
+    assert state["stale_option_quotes_dropped"] == 1
+
+
+def test_snapshot_marks_old_spot_tick_stale():
+    stream = market_stream.UpstoxMarketStream("token", "NSE_INDEX|Nifty 50")
+    old_tick = pd.Timestamp.now(tz="Asia/Kolkata") - pd.Timedelta(seconds=30)
+    stream._set(last_tick_at=old_tick.isoformat())
+
+    state = stream.snapshot()
+
+    assert state["spot_fresh"] is False
+    assert state["spot_age_seconds"] > 10
+
+
+def test_option_subscription_failure_is_reported_without_crashing():
+    class BrokenStreamer:
+        def subscribe(self, keys, mode):
+            raise RuntimeError("subscription rejected")
+
+    stream = market_stream.UpstoxMarketStream("token", "NSE_INDEX|Nifty 50")
+    stream._streamer = BrokenStreamer()
+    stream._set(connected=True, status="CONNECTED")
+
+    added = stream.subscribe_instruments(["NSE_FO|TEST"])
+
+    assert added == 0
+    state = stream.snapshot()
+    assert state["connected"] is False
+    assert state["status"] == "ERROR"
+    assert "subscription rejected" in state["error"]
