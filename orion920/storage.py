@@ -47,6 +47,24 @@ def save_candles(df: pd.DataFrame, instrument_key: str, interval: str, source: s
         volume=excluded.volume,open_interest=excluded.open_interest,source=excluded.source""", rows)
     return len(rows)
 
-def load_candles(limit=2000):
+def load_candles(limit=2000, instrument_key=None, interval=None):
+    """Load the newest rows, then return them in chronological order."""
+    clauses = []
+    params = []
+    if instrument_key:
+        clauses.append("instrument_key = ?")
+        params.append(instrument_key)
+    if interval:
+        clauses.append("interval = ?")
+        params.append(interval)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.append(int(limit))
+    query = (
+        "SELECT * FROM candles" + where
+        + " ORDER BY timestamp DESC LIMIT ?"
+    )
     with connect() as con:
-        return pd.read_sql_query("SELECT * FROM candles ORDER BY timestamp DESC LIMIT ?", con, params=(int(limit),))
+        frame = pd.read_sql_query(query, con, params=tuple(params))
+    if not frame.empty:
+        frame = frame.sort_values("timestamp").reset_index(drop=True)
+    return frame
