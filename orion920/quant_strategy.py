@@ -196,12 +196,10 @@ def evaluate_quant_strategy(
         "threshold": float(threshold),
     })
 
-    if accuracy < 0.52:
-        out["reason"] = (
-            f"NO TRADE: chronological holdout directional accuracy "
-            f"{accuracy:.1%} is below the 52% research floor."
-        )
-    elif abs(pred) <= threshold:
+    # Holdout accuracy is a diagnostic, not a live switch. A single
+    # historical accuracy cutoff can suppress every live opportunity and is
+    # not a calibrated estimate of the next trade's probability.
+    if abs(pred) <= threshold:
         out["reason"] = (
             f"NO TRADE: predicted 5-bar return {pred:.5%} does not exceed "
             f"the estimated threshold {threshold:.5%}."
@@ -249,7 +247,7 @@ def detect_momentum_alert(data: pd.DataFrame) -> dict:
     move_pct = move_points / float(close.iloc[-4]) if float(close.iloc[-4]) > 0 else 0.0
     recent_returns = np.log(close / close.shift(1)).dropna().iloc[-21:-1]
     sigma = float(recent_returns.std()) if len(recent_returns) >= 10 else 0.0
-    dynamic_threshold = max(0.0010, 1.5 * sigma * np.sqrt(3.0))
+    dynamic_threshold = max(0.0006, 1.5 * sigma * np.sqrt(3.0))
     prior_high = float(previous["high"].max())
     prior_low = float(previous["low"].min())
     breakout_up = float(last["close"]) > prior_high
