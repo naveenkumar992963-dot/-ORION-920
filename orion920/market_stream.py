@@ -6,6 +6,7 @@ NIFTY index spot state and completed/available I1 OHLC snapshots. No orders.
 from __future__ import annotations
 
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -34,6 +35,7 @@ class UpstoxMarketStream:
         }
         self._streamer = None
         self._started = False
+        self._last_connect_attempt = 0.0
         self._subscribed_keys = {instrument_key}
 
     def snapshot(self) -> dict[str, Any]:
@@ -210,11 +212,26 @@ class UpstoxMarketStream:
                 self._subscribed_keys.update(new_keys)
         return len(new_keys)
 
+    def ensure_running(self, retry_seconds: float = 10.0):
+        """Start or retry the WebSocket when its initial connection failed or closed."""
+        with self._lock:
+            now = time.monotonic()
+            connected = bool(self._state.get("connected"))
+            if connected or now - self._last_connect_attempt < retry_seconds:
+                return self
+            self._last_connect_attempt = now
+            self._started = True
+        return self._connect_streamer()
+
     def start(self):
         with self._lock:
             if self._started:
                 return self
             self._started = True
+            self._last_connect_attempt = time.monotonic()
+        return self._connect_streamer()
+
+    def _connect_streamer(self):
         try:
             import upstox_client
 
@@ -232,5 +249,7 @@ class UpstoxMarketStream:
             self._streamer.connect()
             return self
         except Exception as exc:
-            self._set(status="ERROR", connected=False, error=str(exc)[:500])
+            with self._lock:
+                self._started = False
+                self._state.update(status="ERROR", connected=False, error=str(exc)[:500])
             return self
