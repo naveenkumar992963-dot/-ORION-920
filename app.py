@@ -192,7 +192,7 @@ def build_top_signal(data, option_frame, option_age_seconds, lot_size_map=None):
     quant = evaluate_quant_strategy(d)
     result["checks"].append(
         f"Quant model: train={quant.get('train_rows', 0)}, holdout={quant.get('holdout_rows', 0)}, "
-        f"holdout directional accuracy={quant.get('holdout_accuracy')}"
+        f"holdout directional accuracy={quant.get('holdout_accuracy')} (diagnostic only; not a fixed pass/fail gate)"
     )
     result["checks"].append(f"Market regime: {quant.get('regime', 'UNCLASSIFIED')}")
     result["checks"].append(f"Predicted 5-minute log return: {quant.get('predicted_return')}")
@@ -1174,12 +1174,12 @@ try:
         # Three explicit states: early heads-up, fully gated research entry,
         # or no trade. An early alert never overrides the entry/risk gates.
         if top_signal["signal"] != "NO TRADE":
-            st.success("PAPER ENTRY SETUP CONFIRMED · " + top_signal["signal"] + " — 1M/3M/5M ALIGNED; NOT A LIVE TRADE INSTRUCTION")
+            st.success("PAPER ENTRY SETUP CONFIRMED · " + top_signal["signal"] + " — 1M + at least one of 3M/5M aligned; NOT A LIVE TRADE INSTRUCTION")
             st.write(top_signal["reason"])
         elif momentum_watch.get("active"):
             st.warning(f"EARLY ALERT · {momentum_watch['side']} watch")
             st.write(momentum_watch["reason"])
-            st.caption("Not an entry signal. Wait for 1M/3M/5M confirmation, fresh option quotes, liquidity and risk checks.")
+            st.caption("Not an entry signal. Wait for 1M plus at least one agreeing completed 3M/5M bar, fresh option quotes, liquidity and risk checks.")
             st.error("ENTRY STATUS: NO TRADE — confirmation or risk gates are not yet passed.")
             st.write(top_signal["reason"])
         else:
@@ -1212,7 +1212,7 @@ try:
         with st.expander("Signal checks / transparency"):
             for check in top_signal["checks"]:
                 st.write("• " + check)
-            st.caption("Stop-loss is ₹10 premium points; targets are provisional +12%/+20% research levels. Neither has been validated as an optimal exit. Holdout directional accuracy is historical test performance, not a calibrated live probability.")
+            st.caption("Stop-loss is ₹10 premium points; targets are provisional +12%/+20% research levels. Neither has been validated as an optimal exit. Holdout directional accuracy is a historical diagnostic, not a live probability or a fixed signal gate.")
         st.warning("Do not use this experimental panel for live trades. Require independent backtesting, paper trading, slippage testing and live-feed validation first.")
 
     # Historical momentum event study: spot-only detection/capture metrics.
