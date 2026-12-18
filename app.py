@@ -587,6 +587,7 @@ market_stream = None
 stream_state = {"status": "NOT CONFIGURED", "connected": False, "error": None}
 if upstox_token and NIFTY_INSTRUMENT_KEY:
     market_stream = start_nifty_market_stream(upstox_token, NIFTY_INSTRUMENT_KEY)
+    market_stream.ensure_running(retry_seconds=10)
     stream_state = market_stream.snapshot()
 
 spot_fetched_at = None
@@ -641,6 +642,23 @@ else:
     st.warning("Waiting for the first Upstox V3 WebSocket tick. Signal remains NO TRADE.")
 if stream_state.get("error"):
     st.error(f"WebSocket status: {stream_state['error']}")
+if market_open and not ws_healthy:
+    last_message_age = None
+    if stream_state.get("last_message_at"):
+        try:
+            last_message_time = pd.Timestamp(stream_state["last_message_at"])
+            last_message_age = (now_ist - last_message_time).total_seconds()
+        except Exception:
+            last_message_age = None
+    with st.expander("Live feed diagnostics · why NO TRADE?", expanded=True):
+        st.write(f"Connection: {stream_state.get('status')} · connected={stream_state.get('connected')}")
+        st.write(f"NIFTY tick age: {spot_age_seconds:.1f}s" if spot_age_seconds is not None else "NIFTY tick age: no tick received")
+        st.write(f"Last WebSocket message age: {last_message_age:.1f}s" if last_message_age is not None else "Last WebSocket message: none")
+        st.write(f"Ticks received: {stream_state.get('ticks_received', 0)}")
+        st.write(f"Instrument key: {NIFTY_INSTRUMENT_KEY}")
+        if stream_state.get("error"):
+            st.write(f"Last error: {stream_state['error']}")
+        st.caption("The app retries a disconnected WebSocket every 10 seconds. Signals remain blocked until a fresh NIFTY tick arrives.")
 if not market_open:
     st.info("NSE market is closed. Live ticks may be quiet; signal generation remains disabled outside market hours.")
 
