@@ -64,16 +64,23 @@ def evaluate_multi_timeframe(data: pd.DataFrame) -> dict:
     three = evaluate_quant_strategy(three_data)
     five = evaluate_quant_strategy(five_data)
     results = {"1M": one, "3M": three, "5M": five}
-    sides = [r.get("side") for r in results.values()]
-    passed = all(r.get("status") == "RESEARCH_CANDIDATE" for r in results.values())
-    aligned = passed and len(set(sides)) == 1 and sides[0] in {"CE", "PE"}
+    sides = {name: value.get("side") for name, value in results.items()}
+    passed = {name: value.get("status") == "RESEARCH_CANDIDATE"
+              for name, value in results.items()}
+    one_side = sides["1M"]
+    higher_agreement = [
+        name for name in ("3M", "5M")
+        if passed[name] and sides[name] == one_side and one_side in {"CE", "PE"}
+    ]
+    aligned = passed["1M"] and bool(higher_agreement)
     return {
         "status": "CONFIRMED" if aligned else "NO_TRADE",
-        "side": sides[0] if aligned else None,
+        "side": one_side if aligned else None,
+        "confirming_timeframes": higher_agreement,
         "reason": (
-            f"1M/3M/5M independently agree on {sides[0]}."
+            f"1M + {'/'.join(higher_agreement)} agree on {one_side}."
             if aligned else
-            "NO TRADE: 1M, 3M and 5M have not all passed validation in the same direction."
+            "NO TRADE: 1M must pass and at least one completed higher timeframe (3M or 5M) must agree."
         ),
         "timeframes": results,
     }
