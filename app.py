@@ -3,6 +3,8 @@ import streamlit as st
 from streamlit_autorefresh import st_autorefresh
 import pandas as pd
 import numpy as np
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 from datetime import date, timedelta
 
 from orion920.storage import init_db, load_candles, save_candles
@@ -820,6 +822,31 @@ with market_panel:
             st.caption("The app retries a disconnected WebSocket every 10 seconds. Signals remain blocked until a fresh NIFTY tick arrives.")
     if not market_open:
         st.info("NSE market is closed. Live ticks may be quiet; signal generation remains disabled outside market hours.")
+
+    # NIFTY 50 live 1-minute candlestick chart using the existing Upstox V3 I1 feed.
+    st.markdown("### NIFTY 50 · LIVE CHART")
+    chart_frame = load_candles(limit=180, instrument_key=NIFTY_INSTRUMENT_KEY, interval="1minute")
+    if not chart_frame.empty:
+        chart_frame["timestamp"] = pd.to_datetime(chart_frame["timestamp"], errors="coerce")
+        for price_col in ("open", "high", "low", "close", "volume"):
+            chart_frame[price_col] = pd.to_numeric(chart_frame[price_col], errors="coerce")
+        chart_frame = chart_frame.dropna(subset=["timestamp", "open", "high", "low", "close"]).sort_values("timestamp").tail(150)
+        if not chart_frame.empty:
+            fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.035, row_heights=[0.78, 0.22])
+            fig.add_trace(go.Candlestick(x=chart_frame["timestamp"], open=chart_frame["open"], high=chart_frame["high"], low=chart_frame["low"], close=chart_frame["close"], name="NIFTY 50", increasing_line_color="#20c997", decreasing_line_color="#ff5c75", increasing_fillcolor="#20c997", decreasing_fillcolor="#ff5c75"), row=1, col=1)
+            fig.add_trace(go.Bar(x=chart_frame["timestamp"], y=chart_frame["volume"].fillna(0), name="Volume", marker_color=["#20c997" if c >= o else "#ff5c75" for o, c in zip(chart_frame["open"], chart_frame["close"])], opacity=0.72), row=2, col=1)
+            fig.update_layout(template="plotly_dark", height=590, margin=dict(l=12, r=12, t=24, b=12), paper_bgcolor="#081525", plot_bgcolor="#0b1a2b", font=dict(color="#dcecff", family="Arial"), showlegend=False, xaxis_rangeslider_visible=False, hovermode="x unified", dragmode="pan", uirevision="orion920-nifty-live")
+            fig.update_xaxes(showgrid=True, gridcolor="rgba(130,160,190,.12)", zeroline=False, row=1, col=1)
+            fig.update_xaxes(showgrid=True, gridcolor="rgba(130,160,190,.10)", zeroline=False, row=2, col=1)
+            fig.update_yaxes(title_text="NIFTY", showgrid=True, gridcolor="rgba(130,160,190,.12)", side="right", row=1, col=1)
+            fig.update_yaxes(title_text="Volume", showgrid=True, gridcolor="rgba(130,160,190,.10)", side="right", row=2, col=1)
+            st.plotly_chart(fig, use_container_width=True, config={"displaylogo": False, "scrollZoom": True, "modeBarButtonsToRemove": ["select2d", "lasso2d"]})
+            latest_chart_time = chart_frame["timestamp"].iloc[-1]
+            st.caption(f"Upstox V3 WebSocket · 1-minute candles · Last candle: {latest_chart_time.strftime('%d %b %Y, %H:%M:%S')} IST · Auto-refresh: 3 seconds · {len(chart_frame)} candles displayed.")
+        else:
+            st.info("Waiting for valid NIFTY 50 OHLC candles from the live feed.")
+    else:
+        st.info("NIFTY 50 live chart is waiting for WebSocket OHLC candles. It will populate automatically when fresh I1 data arrives.")
 
 st.divider()
 
