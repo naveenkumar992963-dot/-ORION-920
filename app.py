@@ -109,6 +109,7 @@ from orion920.phase3_final_readiness import (
 
 from orion920.quant_strategy import evaluate_quant_strategy, detect_momentum_alert
 from orion920.momentum_backtest import run_momentum_event_study
+from orion920.strategy_lab import evaluate_all_strategies
 from orion920.multi_timeframe import evaluate_multi_timeframe
 from orion920.risk_engine import calculate_position_risk
 from orion920.market_stream import UpstoxMarketStream
@@ -1214,6 +1215,23 @@ try:
                 st.write("• " + check)
             st.caption("Stop-loss is ₹10 premium points; targets are provisional +12%/+20% research levels. Neither has been validated as an optimal exit. Holdout directional accuracy is a historical diagnostic, not a live probability or a fixed signal gate.")
         st.warning("Do not use this experimental panel for live trades. Require independent backtesting, paper trading, slippage testing and live-feed validation first.")
+
+    # Ten independent strategy research panel. These are watch signals only.
+    with st.expander("10 Strategy Lab · Independent NIFTY Signals", expanded=True):
+        st.caption("Each rule is evaluated independently on completed 1-minute candles. WATCH is not an entry instruction; no orders are placed.")
+        strategy_result = evaluate_all_strategies(valid_df)
+        if strategy_result["status"] != "READY":
+            st.warning("Strategy Lab: " + strategy_result["signals"][0]["reason"])
+        else:
+            st.metric("Independent strategy watches", f'{strategy_result["watch_count"]}/10')
+            strategy_table = pd.DataFrame([{
+                "Strategy": item["strategy"],
+                "Status": item["status"],
+                "Direction": item["side"] or "—",
+                "Reason": item["reason"],
+            } for item in strategy_result["signals"]])
+            st.dataframe(strategy_table, use_container_width=True, hide_index=True)
+            st.caption("VWAP Pullback is disabled when NIFTY index volume is unavailable. The MTF rule currently uses 3/5 completed 1-minute bars as a proxy, not true resampled timeframes. Validate every rule with separate backtests before considering any live use.")
 
     # Historical momentum event study: spot-only detection/capture metrics.
     with st.expander("Momentum Alert · Historical Big-Move Backtest", expanded=False):
