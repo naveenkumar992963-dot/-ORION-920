@@ -1230,10 +1230,13 @@ try:
     if active_trade is not None:
         trade_quote = None
         if isinstance(live_option_frame, pd.DataFrame) and not live_option_frame.empty:
-            matched = live_option_frame[
-                live_option_frame.get("instrument_key", pd.Series(dtype=str)).astype(str)
-                == str(active_trade["instrument_key"])
-            ]
+            if "instrument_key" in live_option_frame.columns:
+                matched = live_option_frame[
+                    live_option_frame["instrument_key"].astype(str)
+                    == str(active_trade["instrument_key"])
+                ]
+            else:
+                matched = pd.DataFrame()
             if not matched.empty:
                 trade_quote = matched.iloc[-1]
         bid = None
@@ -1251,6 +1254,9 @@ try:
             active_trade = None
             top_signal.update({
                 "signal": "NO TRADE", "side": None,
+                "strike": None, "instrument_key": None, "premium": None,
+                "entry": None, "stop": None, "target1": None, "target2": None,
+                "target3": None,
                 "reason": f"Previous virtual trade closed: {exit_reason.replace('_', ' ')} at bid ₹{bid:.2f}. A new setup can be evaluated on the next dashboard refresh.",
             })
         else:
@@ -1274,12 +1280,21 @@ try:
         opened = open_trade(top_signal)
         if opened is not None:
             active_trade = opened
-            top_signal["signal"] = "ACTIVE TRADE"
-            top_signal["reason"] = (
-                "VIRTUAL/PAPER TRADE LOCKED at the model's suggested ask price. "
-                "No broker order was placed. The lock remains until Target 1 or Stop-Loss "
-                "is verified from a fresh option bid quote."
-            )
+            top_signal.update({
+                "signal": "ACTIVE TRADE", "side": opened["side"],
+                "strike": float(opened["strike"]),
+                "instrument_key": opened["instrument_key"],
+                "entry": float(opened["entry_price"]),
+                "stop": float(opened["stop_price"]),
+                "target1": float(opened["target1"]),
+                "target2": float(opened["target2"]),
+                "target3": float(opened["target3"]),
+                "reason": (
+                    "VIRTUAL/PAPER TRADE LOCKED at the model's suggested ask price. "
+                    "No broker order was placed. The lock remains until Target 1 or Stop-Loss "
+                    "is verified from a fresh option bid quote."
+                ),
+            })
     with signal_panel:
         st.divider()
         st.header("ORION-920 · TRADE DECISION")
