@@ -118,7 +118,7 @@ def evaluate_all_strategies(data: pd.DataFrame) -> dict:
 
     # 1: 09:15-09:29 opening range; evaluate only after 09:30.
     opening = day[(day.timestamp.dt.hour == 9) & day.timestamp.dt.minute.between(15,29)]
-    if minute >= 570 and len(opening) >= 10:
+    if minute >= 570 and len(opening) == 15:
         oh, ol = float(opening.high.max()), float(opening.low.min())
         side = "CE" if close > oh else "PE" if close < ol else None
         signals.append(_result(STRATEGY_NAMES[0], side, f"15-minute opening range H={oh:.2f}, L={ol:.2f}; latest close={close:.2f}."))
@@ -165,7 +165,7 @@ def evaluate_all_strategies(data: pd.DataFrame) -> dict:
 
     # 7: squeeze followed by band expansion.
     prev = x.iloc[-2]
-    side = "CE" if bool(prev.bb_squeeze) and close > float(last.bb_upper) else "PE" if bool(prev.bb_squeeze) and close < float(last.bb_lower) else None
+    squeeze_ready = pd.notna(prev.bb_squeeze) and bool(prev.bb_squeeze) and pd.notna(last.bb_upper) and pd.notna(last.bb_lower)\n    side = "CE" if squeeze_ready and close > float(last.bb_upper) else "PE" if squeeze_ready and close < float(last.bb_lower) else None
     signals.append(_result(STRATEGY_NAMES[6], side, "Prior Bollinger squeeze followed by close outside the current 20-period band."))
 
     # 8: Supertrend + ADX strength.
