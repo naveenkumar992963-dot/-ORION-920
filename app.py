@@ -134,6 +134,112 @@ st.set_page_config(
     layout="wide"
 )
 
+
+st.markdown("""
+<style>
+/* ORION-920 visual-only theme: preserve all existing widgets, layout and logic */
+:root {
+  --orion-bg: #07111f;
+  --orion-panel: #101e31;
+  --orion-panel-2: #14263d;
+  --orion-border: rgba(117, 166, 214, .22);
+  --orion-text: #e8f1fb;
+  --orion-muted: #9bb0c8;
+  --orion-cyan: #38c8f2;
+  --orion-blue: #5688ff;
+  --orion-green: #28d79a;
+  --orion-red: #ff647c;
+  --orion-purple: #a78bfa;
+  --orion-amber: #ffc45c;
+}
+.stApp {
+  background:
+    radial-gradient(ellipse at 8% 0%, rgba(38, 119, 190, .16), transparent 34%),
+    radial-gradient(ellipse at 92% 4%, rgba(130, 75, 210, .12), transparent 30%),
+    linear-gradient(145deg, #07111f 0%, #0a1728 55%, #0b1424 100%);
+  color: var(--orion-text);
+}
+[data-testid="stHeader"] { background: rgba(7,17,31,.78); }
+[data-testid="stToolbar"] { right: 1rem; }
+.block-container { padding-top: 1.7rem; padding-bottom: 2.5rem; max-width: 1600px; }
+h1 { color: #f4f8ff !important; letter-spacing: -.035em; font-weight: 800 !important; }
+h2, h3 { color: #dcecff !important; font-weight: 700 !important; }
+h1, h2, h3 { text-shadow: 0 2px 18px rgba(56,200,242,.10); }
+p, label, [data-testid="stMarkdownContainer"] { color: var(--orion-text); }
+small, .stCaption, [data-testid="stCaptionContainer"] { color: var(--orion-muted) !important; }
+[data-testid="stMetric"] {
+  background: linear-gradient(145deg, rgba(21,43,68,.96), rgba(13,29,48,.96));
+  border: 1px solid var(--orion-border);
+  border-radius: 15px;
+  padding: 15px 17px;
+  box-shadow: 0 10px 28px rgba(0,0,0,.20), inset 0 1px 0 rgba(255,255,255,.035);
+}
+[data-testid="stMetricLabel"] { color: #9fc2e8 !important; font-weight: 650; }
+[data-testid="stMetricValue"] { color: #f3f8ff !important; font-weight: 800; }
+[data-testid="stMetricDelta"] { font-weight: 700; }
+div[data-testid="stVerticalBlockBorderWrapper"],
+div[data-testid="stExpander"], [data-testid="stForm"] {
+  background: rgba(15,31,51,.72);
+  border: 1px solid var(--orion-border);
+  border-radius: 14px;
+}
+[data-testid="stTabs"] button[role="tab"] {
+  color: #a9bfd9;
+  border-radius: 10px 10px 0 0;
+  font-weight: 650;
+}
+[data-testid="stTabs"] button[role="tab"][aria-selected="true"] {
+  color: #54d5ff !important;
+  border-bottom: 3px solid #38c8f2 !important;
+  background: rgba(56,200,242,.08);
+}
+.stButton > button, .stDownloadButton > button {
+  color: #f7fbff;
+  background: linear-gradient(110deg, #176da8, #5148a8);
+  border: 1px solid rgba(113,190,255,.35);
+  border-radius: 10px;
+  font-weight: 700;
+  transition: all .18s ease;
+}
+.stButton > button:hover, .stDownloadButton > button:hover {
+  border-color: #5bd6ff;
+  box-shadow: 0 0 18px rgba(56,200,242,.22);
+  transform: translateY(-1px);
+}
+[data-testid="stAlert"] {
+  border-radius: 12px;
+  border: 1px solid rgba(111,174,230,.25);
+  background: rgba(20,43,68,.82);
+}
+[data-testid="stDataFrame"], [data-testid="stTable"] {
+  border: 1px solid var(--orion-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+[data-testid="stDataFrame"] [role="grid"] { background: #0d1b2d; }
+input, textarea, [data-baseweb="select"] > div {
+  background-color: #102239 !important;
+  color: #eaf4ff !important;
+  border-color: rgba(117,166,214,.32) !important;
+  border-radius: 9px !important;
+}
+[data-testid="stSidebar"] {
+  background: linear-gradient(180deg, #0d1b2d, #101a30);
+  border-right: 1px solid var(--orion-border);
+}
+[data-testid="stSidebar"] * { color: #dcecff; }
+hr { border-color: rgba(117,166,214,.20) !important; }
+[data-testid="stProgressBar"] > div > div { background: linear-gradient(90deg,#28d79a,#38c8f2,#a78bfa); }
+[data-testid="stStatusWidget"] { border-radius: 10px; }
+code { color: #83ddff !important; background: rgba(56,200,242,.09) !important; }
+@media (max-width: 768px) {
+  .block-container { padding-left: 1rem; padding-right: 1rem; padding-top: 1rem; }
+  [data-testid="stMetric"] { padding: 11px 12px; }
+}
+</style>
+""", unsafe_allow_html=True)
+
+
 st.title("ORION-920 · AQRM")
 
 st.caption(
