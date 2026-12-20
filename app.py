@@ -153,6 +153,53 @@ st.warning(
 signal_panel = st.container()
 
 
+
+def select_best_option_contract(option_frame, requested_side, option_age_seconds):
+    """Rank a manually selected CE/PE side for display; never overrides signal gates."""
+    if not isinstance(option_frame, pd.DataFrame) or option_frame.empty:
+        return None, "Option chain is unavailable."
+    if option_age_seconds is None or not (0 <= option_age_seconds <= 15):
+        return None, "Option-chain snapshot is stale (must be 15 seconds or newer)."
+    side = "CE" if str(requested_side).upper().startswith("CALL") else "PE"
+    candidates = option_frame[option_frame["side"].astype(str).str.upper() == side].copy()
+    required = ["strike", "ltp", "bid_price", "ask_price", "volume", "oi", "delta", "quote_age_seconds"]
+    missing = [name for name in required if name not in candidates.columns]
+    if missing:
+        return None, "Missing option-chain fields: " + ", ".join(missing)
+    for name in required:
+        candidates[name] = pd.to_numeric(candidates[name], errors="coerce")
+    candidates = candidates.dropna(subset=required)
+    candidates = candidates[
+        (candidates["quote_age_seconds"] <= 15)
+        & (candidates["bid_price"] > 0)
+        & (candidates["ask_price"] > candidates["bid_price"])
+        & (candidates["ltp"] > 0)
+        & (candidates["volume"] > 0)
+        & (candidates["oi"] > 0)
+    ].copy()
+    if candidates.empty:
+        return None, "No fresh, liquid contract is available for this option type."
+    candidates["abs_delta"] = candidates["delta"].abs()
+    candidates["spread_pct"] = (candidates["ask_price"] - candidates["bid_price"]) / candidates["ask_price"]
+    candidates = candidates[
+        candidates["abs_delta"].between(0.30, 0.70)
+        & (candidates["spread_pct"] <= 0.08)
+    ].copy()
+    if candidates.empty:
+        return None, "No contract passed |delta| 0.30–0.70 and spread ≤8% filters."
+    def rank(s, ascending=True):
+        return s.rank(pct=True, ascending=ascending).fillna(0.0)
+    candidates["liquidity_score"] = (
+        0.40 * rank(candidates["volume"])
+        + 0.25 * rank(candidates["oi"])
+        + 0.35 * rank(candidates["spread_pct"], ascending=False)
+    )
+    candidates["delta_score"] = 1.0 - ((candidates["abs_delta"] - 0.50).abs() / 0.20).clip(0, 1)
+    candidates["selection_score"] = 0.55 * candidates["liquidity_score"] + 0.45 * candidates["delta_score"]
+    return candidates.sort_values(
+        ["selection_score", "volume", "oi"], ascending=[False, False, False]
+    ).iloc[0], "Highest score using delta near 0.50, spread, volume and OI."
+
 def build_top_signal(data, option_frame, option_age_seconds, lot_size_map=None):
     """Conservative experimental multi-timeframe candidate; never places orders."""
     result = {"signal": "NO TRADE", "reason": "Signal prerequisites not met.", "side": None,
@@ -1187,6 +1234,35 @@ try:
             st.error("NO TRADE")
             st.write(top_signal["reason"])
             st.caption(f"Early-move monitor: {momentum_watch.get('reason', 'Inactive')}")
+        st.subheader("Manual Option Selector · Best Strike Candidate")
+        manual_side = st.radio(
+            "Choose option type",
+            ["CALL (CE)", "PUT (PE)"],
+            index=0 if top_signal.get("side") != "PE" else 1,
+            horizontal=True,
+            key="orion920_manual_option_side",
+        )
+        manual_contract, manual_reason = select_best_option_contract(
+            live_option_frame, manual_side, chain_age_for_signal
+        )
+        if manual_contract is not None:
+            st.success(
+                f"{manual_side} · Best-scoring strike candidate: "
+                f"{float(manual_contract['strike']):g}"
+            )
+            sc1, sc2, sc3, sc4 = st.columns(4)
+            sc1.metric("Strike", f"{float(manual_contract['strike']):g}")
+            sc2.metric("Option LTP", f"₹{float(manual_contract['ltp']):.2f}")
+            sc3.metric("Bid / Ask", f"₹{float(manual_contract['bid_price']):.2f} / ₹{float(manual_contract['ask_price']):.2f}")
+            sc4.metric("|Delta|", f"{abs(float(manual_contract['delta'])):.2f}")
+            st.caption(
+                f"{manual_reason} · Spread {float(manual_contract['spread_pct'])*100:.2f}% · "
+                f"Volume {int(manual_contract['volume']):,} · OI {int(manual_contract['oi']):,}. "
+                "This is a contract-quality shortlist, not a directional buy signal."
+            )
+        else:
+            st.warning(manual_reason)
+        st.caption("Manual CE/PE selection changes only the displayed strike shortlist. It does not override the strategy direction, live-feed, quote-freshness or risk gates.")
         st.subheader("Signal details · CE / PE")
         d1, d2, d3, d4 = st.columns(4)
         d1.metric("Direction", str(top_signal.get("side") or "—"))
