@@ -149,7 +149,8 @@ st.warning(
     "validated predictions, live CE/PE signals or automated orders."
 )
 
-# The signal panel is reserved at the top and populated after data validation.
+# Render live NIFTY first and the decision panel immediately below it.
+market_panel = st.container()
 signal_panel = st.container()
 
 
@@ -204,7 +205,7 @@ def build_top_signal(data, option_frame, option_age_seconds, lot_size_map=None):
     """Conservative experimental multi-timeframe candidate; never places orders."""
     result = {"signal": "NO TRADE", "reason": "Signal prerequisites not met.", "side": None,
               "strike": None, "premium": None, "entry": None, "stop": None,
-              "target1": None, "target2": None, "confidence": 0, "checks": [],
+              "target1": None, "target2": None, "target3": None, "confidence": 0, "checks": [],
               "bid": None, "ask": None, "delta": None, "spread_pct": None,
               "volume": None, "oi": None, "selection_method": None, "test_accuracy": None, "test_mae": None, "predicted_return": None, "regime": "UNCLASSIFIED"}
     now = pd.Timestamp.now(tz="Asia/Kolkata")
@@ -334,7 +335,7 @@ def build_top_signal(data, option_frame, option_age_seconds, lot_size_map=None):
     result.update({
         "side": side, "strike": float(contract["strike"]), "premium": float(contract["ltp"]),
         "entry": entry, "stop": stop,
-        "target1": round(entry * 1.12, 2), "target2": round(entry * 1.20, 2),
+        "target1": round(entry * 1.12, 2), "target2": round(entry * 1.20, 2), "target3": round(entry * 1.28, 2),
         "risk_budget": risk["risk_budget"], "risk_per_unit": risk["risk_per_unit"],
         "lot_size": int(lot_size), "one_lot_risk": one_lot_risk, "max_lots": risk["max_lots"],
         "max_units_before_lot_rounding": risk["max_units_before_lot_rounding"],
@@ -359,7 +360,7 @@ def build_top_signal(data, option_frame, option_age_seconds, lot_size_map=None):
         "test_accuracy": quant.get("holdout_accuracy"), "test_mae": quant.get("holdout_mae"),
         "predicted_return": quant.get("predicted_return"), "regime": quant.get("regime", "UNCLASSIFIED"),
         "entry": entry, "stop": stop,
-        "target1": round(entry * 1.12, 2), "target2": round(entry * 1.20, 2),
+        "target1": round(entry * 1.12, 2), "target2": round(entry * 1.20, 2), "target3": round(entry * 1.28, 2),
         "risk_budget": risk["risk_budget"], "risk_per_unit": risk["risk_per_unit"],
         "lot_size": int(lot_size), "one_lot_risk": one_lot_risk, "max_lots": risk["max_lots"],
         "max_units_before_lot_rounding": risk["max_units_before_lot_rounding"],
@@ -658,57 +659,58 @@ ws_healthy = bool(
     and spot_age_seconds is not None
     and 0 <= spot_age_seconds <= 10
 )
-st.subheader("NIFTY 50 · Live Spot")
-if isinstance(spot_quote, dict):
-    spot_price = pd.to_numeric(spot_quote.get("last_price"), errors="coerce")
-    previous_close = pd.to_numeric(spot_quote.get("cp"), errors="coerce")
-    spot_change = (
-        spot_price - previous_close
-        if pd.notna(spot_price) and pd.notna(previous_close)
-        else float("nan")
-    )
-    if pd.notna(spot_price):
-        change_text = f"{spot_change:+.2f} pts" if pd.notna(spot_change) else "Change unavailable"
-        m1, m2, m3 = st.columns(3)
-        m1.metric("NIFTY 50 LTP", f"₹{float(spot_price):,.2f}", change_text)
-        m2.metric("Day Change", f"{float(spot_change):+.2f}" if pd.notna(spot_change) else "N/A")
-        feed_label = (
-            "LIVE WEBSOCKET" if ws_healthy
-            else "MARKET CLOSED · LAST SESSION DATA" if not market_open
-            else "STALE / DISCONNECTED"
+with market_panel:
+    st.subheader("NIFTY 50 · Live Spot")
+    if isinstance(spot_quote, dict):
+        spot_price = pd.to_numeric(spot_quote.get("last_price"), errors="coerce")
+        previous_close = pd.to_numeric(spot_quote.get("cp"), errors="coerce")
+        spot_change = (
+            spot_price - previous_close
+            if pd.notna(spot_price) and pd.notna(previous_close)
+            else float("nan")
         )
-        m3.metric("Feed Status", feed_label)
-        st.caption(
-            f"Last WebSocket tick: {spot_fetched_at.strftime('%H:%M:%S')} IST · "
-            f"{spot_age_seconds:.1f}s ago · {stream_state.get('ticks_received', 0)} ticks received."
-        )
+        if pd.notna(spot_price):
+            change_text = f"{spot_change:+.2f} pts" if pd.notna(spot_change) else "Change unavailable"
+            m1, m2, m3 = st.columns(3)
+            m1.metric("NIFTY 50 LTP", f"₹{float(spot_price):,.2f}", change_text)
+            m2.metric("Day Change", f"{float(spot_change):+.2f}" if pd.notna(spot_change) else "N/A")
+            feed_label = (
+                "LIVE WEBSOCKET" if ws_healthy
+                else "MARKET CLOSED · LAST SESSION DATA" if not market_open
+                else "STALE / DISCONNECTED"
+            )
+            m3.metric("Feed Status", feed_label)
+            st.caption(
+                f"Last WebSocket tick: {spot_fetched_at.strftime('%H:%M:%S')} IST · "
+                f"{spot_age_seconds:.1f}s ago · {stream_state.get('ticks_received', 0)} ticks received."
+            )
+        else:
+            st.warning("NIFTY LTP is not numeric. Check the Upstox instrument key.")
+    elif not upstox_token:
+        st.warning("NIFTY live feed unavailable: UPSTOX_ACCESS_TOKEN is not configured in Streamlit Secrets.")
     else:
-        st.warning("NIFTY LTP is not numeric. Check the Upstox instrument key.")
-elif not upstox_token:
-    st.warning("NIFTY live feed unavailable: UPSTOX_ACCESS_TOKEN is not configured in Streamlit Secrets.")
-else:
-    st.warning("Waiting for the first Upstox V3 WebSocket tick. Signal remains NO TRADE.")
-if stream_state.get("error"):
-    st.error(f"WebSocket status: {stream_state['error']}")
-if market_open and not ws_healthy:
-    last_message_age = None
-    if stream_state.get("last_message_at"):
-        try:
-            last_message_time = pd.Timestamp(stream_state["last_message_at"])
-            last_message_age = (now_ist - last_message_time).total_seconds()
-        except Exception:
-            last_message_age = None
-    with st.expander("Live feed diagnostics · why NO TRADE?", expanded=True):
-        st.write(f"Connection: {stream_state.get('status')} · connected={stream_state.get('connected')}")
-        st.write(f"NIFTY tick age: {spot_age_seconds:.1f}s" if spot_age_seconds is not None else "NIFTY tick age: no tick received")
-        st.write(f"Last WebSocket message age: {last_message_age:.1f}s" if last_message_age is not None else "Last WebSocket message: none")
-        st.write(f"Ticks received: {stream_state.get('ticks_received', 0)}")
-        st.write(f"Instrument key: {NIFTY_INSTRUMENT_KEY}")
-        if stream_state.get("error"):
-            st.write(f"Last error: {stream_state['error']}")
-        st.caption("The app retries a disconnected WebSocket every 10 seconds. Signals remain blocked until a fresh NIFTY tick arrives.")
-if not market_open:
-    st.info("NSE market is closed. Live ticks may be quiet; signal generation remains disabled outside market hours.")
+        st.warning("Waiting for the first Upstox V3 WebSocket tick. Signal remains NO TRADE.")
+    if stream_state.get("error"):
+        st.error(f"WebSocket status: {stream_state['error']}")
+    if market_open and not ws_healthy:
+        last_message_age = None
+        if stream_state.get("last_message_at"):
+            try:
+                last_message_time = pd.Timestamp(stream_state["last_message_at"])
+                last_message_age = (now_ist - last_message_time).total_seconds()
+            except Exception:
+                last_message_age = None
+        with st.expander("Live feed diagnostics · why NO TRADE?", expanded=True):
+            st.write(f"Connection: {stream_state.get('status')} · connected={stream_state.get('connected')}")
+            st.write(f"NIFTY tick age: {spot_age_seconds:.1f}s" if spot_age_seconds is not None else "NIFTY tick age: no tick received")
+            st.write(f"Last WebSocket message age: {last_message_age:.1f}s" if last_message_age is not None else "Last WebSocket message: none")
+            st.write(f"Ticks received: {stream_state.get('ticks_received', 0)}")
+            st.write(f"Instrument key: {NIFTY_INSTRUMENT_KEY}")
+            if stream_state.get("error"):
+                st.write(f"Last error: {stream_state['error']}")
+            st.caption("The app retries a disconnected WebSocket every 10 seconds. Signals remain blocked until a fresh NIFTY tick arrives.")
+    if not market_open:
+        st.info("NSE market is closed. Live ticks may be quiet; signal generation remains disabled outside market hours.")
 
 st.divider()
 
@@ -1217,26 +1219,32 @@ try:
         )
     with signal_panel:
         st.divider()
-        st.header("ORION-920 · TIMED ENTRY DECISION ENGINE")
+        st.header("ORION-920 · TRADE DECISION")
         st.caption("EARLY ALERT → ENTRY CONFIRMED → NO TRADE · Research only · Manual execution · No orders are placed")
-        # Three explicit states: early heads-up, fully gated research entry,
-        # or no trade. An early alert never overrides the entry/risk gates.
+
+        # 1) Direction / status
         if top_signal["signal"] != "NO TRADE":
-            st.success("PAPER ENTRY SETUP CONFIRMED · " + top_signal["signal"] + " — 1M + at least one of 3M/5M aligned; NOT A LIVE TRADE INSTRUCTION")
+            st.success("ENTRY SETUP · " + top_signal["signal"] + " — research candidate only")
             st.write(top_signal["reason"])
         elif momentum_watch.get("active"):
             st.warning(f"EARLY ALERT · {momentum_watch['side']} watch")
             st.write(momentum_watch["reason"])
-            st.caption("Not an entry signal. Wait for 1M plus at least one agreeing completed 3M/5M bar, fresh option quotes, liquidity and risk checks.")
-            st.error("ENTRY STATUS: NO TRADE — confirmation or risk gates are not yet passed.")
+            st.error("ENTRY STATUS · NO TRADE — confirmation or risk gates are not yet passed.")
             st.write(top_signal["reason"])
         else:
             st.error("NO TRADE")
             st.write(top_signal["reason"])
             st.caption(f"Early-move monitor: {momentum_watch.get('reason', 'Inactive')}")
-        st.subheader("Manual Option Selector · Best Strike Candidate")
+
+        st.container(border=True)
+        st.subheader("1 · SIGNAL — CALL OR PUT")
+        sig_color = "🟢" if top_signal.get("side") == "CE" else "🔴" if top_signal.get("side") == "PE" else "⚪"
+        st.markdown(f"### {sig_color} {('CALL (CE)' if top_signal.get('side') == 'CE' else 'PUT (PE)' if top_signal.get('side') == 'PE' else 'WAIT / NO TRADE')}")
+        st.caption("The manual selector below only filters strike candidates; it cannot override the model direction or risk gates.")
+
+        st.subheader("2 · BEST STRIKE PRICE")
         manual_side = st.radio(
-            "Choose option type",
+            "Show contract shortlist",
             ["CALL (CE)", "PUT (PE)"],
             index=0 if top_signal.get("side") != "PE" else 1,
             horizontal=True,
@@ -1246,51 +1254,44 @@ try:
             live_option_frame, manual_side, chain_age_for_signal
         )
         if manual_contract is not None:
-            st.success(
-                f"{manual_side} · Best-scoring strike candidate: "
-                f"{float(manual_contract['strike']):g}"
-            )
+            st.success(f"{manual_side} · Best-scoring strike candidate: {float(manual_contract['strike']):g}")
             sc1, sc2, sc3, sc4 = st.columns(4)
             sc1.metric("Strike", f"{float(manual_contract['strike']):g}")
             sc2.metric("Option LTP", f"₹{float(manual_contract['ltp']):.2f}")
             sc3.metric("Bid / Ask", f"₹{float(manual_contract['bid_price']):.2f} / ₹{float(manual_contract['ask_price']):.2f}")
             sc4.metric("|Delta|", f"{abs(float(manual_contract['delta'])):.2f}")
-            st.caption(
-                f"{manual_reason} · Spread {float(manual_contract['spread_pct'])*100:.2f}% · "
-                f"Volume {int(manual_contract['volume']):,} · OI {int(manual_contract['oi']):,}. "
-                "This is a contract-quality shortlist, not a directional buy signal."
-            )
+            st.caption(f"{manual_reason} · Spread {float(manual_contract['spread_pct'])*100:.2f}% · Volume {int(manual_contract['volume']):,} · OI {int(manual_contract['oi']):,}.")
         else:
             st.warning(manual_reason)
-        st.caption("Manual CE/PE selection changes only the displayed strike shortlist. It does not override the strategy direction, live-feed, quote-freshness or risk gates.")
-        st.subheader("Signal details · CE / PE")
-        d1, d2, d3, d4 = st.columns(4)
-        d1.metric("Direction", str(top_signal.get("side") or "—"))
-        d2.metric("Selected strike", str(top_signal["strike"]) if top_signal["strike"] is not None else "—")
-        d3.metric("Option LTP", f"₹{top_signal['premium']:.2f}" if top_signal["premium"] is not None else "—")
-        d4.metric("Entry price (Ask)", f"₹{top_signal['entry']:.2f}" if top_signal["entry"] is not None else "—")
-        p1, p2, p3 = st.columns(3)
-        p1.metric("Stop Loss", f"₹{top_signal['stop']:.2f}" if top_signal["stop"] is not None else "—")
-        p2.metric("Target 1 · provisional", f"₹{top_signal['target1']:.2f}" if top_signal["target1"] is not None else "—")
-        p3.metric("Target 2 · provisional", f"₹{top_signal['target2']:.2f}" if top_signal["target2"] is not None else "—")
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Holdout directional accuracy", f"{top_signal['test_accuracy']:.1%}" if top_signal.get('test_accuracy') is not None else "N/A")
-        m2.metric("Best-contract bid", f"₹{top_signal['bid']:.2f}" if top_signal.get("bid") is not None else "—")
-        m3.metric("Best-contract ask", f"₹{top_signal['ask']:.2f}" if top_signal.get("ask") is not None else "—")
+
+        st.subheader("3 · ENTRY PRICE")
+        e1, e2, e3 = st.columns(3)
+        e1.metric("Model-selected strike", f"{top_signal['strike']:g}" if top_signal.get("strike") is not None else "—")
+        e2.metric("Entry (Ask)", f"₹{top_signal['entry']:.2f}" if top_signal.get("entry") is not None else "—")
+        e3.metric("Option LTP", f"₹{top_signal['premium']:.2f}" if top_signal.get("premium") is not None else "—")
+
+        st.subheader("4 · TARGETS")
+        t1, t2, t3 = st.columns(3)
+        t1.metric("TARGET 1 · +12%", f"₹{top_signal['target1']:.2f}" if top_signal.get("target1") is not None else "—")
+        t2.metric("TARGET 2 · +20%", f"₹{top_signal['target2']:.2f}" if top_signal.get("target2") is not None else "—")
+        t3.metric("TARGET 3 · +28%", f"₹{top_signal['target3']:.2f}" if top_signal.get("target3") is not None else "—")
+
+        st.subheader("5 · STOP-LOSS")
+        st.error(f"STOP-LOSS · ₹{top_signal['stop']:.2f}" if top_signal.get("stop") is not None else "STOP-LOSS · Not available")
+
         if top_signal.get("strike") is not None and top_signal.get("signal") == "NO TRADE":
-            st.caption("Candidate levels only — the entry gate has NOT approved a trade. Do not place an order.")
+            st.warning("Candidate levels only — NO TRADE gate is active. Do not treat these as approved entries.")
         if top_signal.get("risk_budget") is not None:
             r1, r2, r3 = st.columns(3)
             r1.metric("Risk budget (2% of ₹32,000)", f"₹{top_signal['risk_budget']:.0f}")
             r2.metric("Risk per option unit at SL", f"₹{top_signal['risk_per_unit']:.2f}")
             r3.metric("Max lots within risk", str(top_signal["max_lots"]))
-            st.caption(f"Verified lot size: {top_signal['lot_size']} · Estimated risk for one lot: ₹{top_signal['one_lot_risk']:.2f}")
-            st.caption("Maximum lots are rounded down using Upstox contract lot size. Estimated risk excludes brokerage, taxes, gaps and slippage. The ₹10 premium-point stop and +12%/+20% targets are provisional research assumptions, not validated exits.")
+            st.caption(f"Verified lot size: {top_signal['lot_size']} · Estimated one-lot risk: ₹{top_signal['one_lot_risk']:.2f}")
         with st.expander("Signal checks / transparency"):
             for check in top_signal["checks"]:
                 st.write("• " + check)
-            st.caption("Stop-loss is ₹10 premium points; targets are provisional +12%/+20% research levels. Neither has been validated as an optimal exit. Holdout directional accuracy is a historical diagnostic, not a live probability or a fixed signal gate.")
-        st.warning("Do not use this experimental panel for live trades. Require independent backtesting, paper trading, slippage testing and live-feed validation first.")
+            st.caption("Targets +12%/+20%/+28% and the ₹10 premium-point stop are provisional research assumptions, not validated exits. Historical holdout accuracy is not a live probability.")
+        st.warning("Experimental research output only. No live trade recommendation or order placement. Backtest and paper-trade before any real use.")
 
     # Ten independent strategy research panel. These are watch signals only.
     with st.expander("10 Strategy Lab · Independent NIFTY Signals", expanded=True):
