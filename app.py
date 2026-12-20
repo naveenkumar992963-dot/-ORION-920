@@ -113,6 +113,9 @@ from orion920.strategy_lab import evaluate_all_strategies
 from orion920.multi_timeframe import evaluate_multi_timeframe
 from orion920.risk_engine import calculate_position_risk
 from orion920.market_stream import UpstoxMarketStream
+from orion920.trade_lock import (
+    init_trade_state, get_active_trade, open_trade, evaluate_exit, close_trade,
+)
 
 @st.cache_resource(show_spinner=False)
 def start_nifty_market_stream(access_token: str, instrument_key: str):
@@ -333,7 +336,7 @@ def build_top_signal(data, option_frame, option_age_seconds, lot_size_map=None):
     # Show the selected contract and its indicative levels even when the risk
     # gate blocks execution; the status remains NO TRADE in that case.
     result.update({
-        "side": side, "strike": float(contract["strike"]), "premium": float(contract["ltp"]),
+        "side": side, "strike": float(contract["strike"]), "instrument_key": instrument_key, "premium": float(contract["ltp"]),
         "entry": entry, "stop": stop,
         "target1": round(entry * 1.12, 2), "target2": round(entry * 1.20, 2), "target3": round(entry * 1.28, 2),
         "risk_budget": risk["risk_budget"], "risk_per_unit": risk["risk_per_unit"],
@@ -1200,6 +1203,8 @@ try:
     chain_age_for_signal = None
     if cached_fetched_for_signal is not None:
         chain_age_for_signal = (pd.Timestamp.now(tz="Asia/Kolkata") - cached_fetched_for_signal).total_seconds()
+    init_trade_state()
+    active_trade_at_start = get_active_trade()
     top_signal = build_top_signal(
         valid_df, live_option_frame, chain_age_for_signal,
         st.session_state.get("orion920_option_lot_sizes", {}),
@@ -1217,16 +1222,77 @@ try:
         top_signal["checks"].append(
             f"WebSocket health: {stream_state.get('status')} · last tick age={spot_age_seconds}"
         )
+
+    # One active virtual/paper trade at a time. Existing trade is evaluated
+    # before any new candidate can be opened; stale/disconnected quotes never unlock it.
+    trade_just_closed = False
+    active_trade = active_trade_at_start
+    if active_trade is not None:
+        trade_quote = None
+        if isinstance(live_option_frame, pd.DataFrame) and not live_option_frame.empty:
+            matched = live_option_frame[
+                live_option_frame.get("instrument_key", pd.Series(dtype=str)).astype(str)
+                == str(active_trade["instrument_key"])
+            ]
+            if not matched.empty:
+                trade_quote = matched.iloc[-1]
+        bid = None
+        quote_age = None
+        if trade_quote is not None:
+            try:
+                bid = float(trade_quote.get("bid_price"))
+                quote_age = float(trade_quote.get("quote_age_seconds"))
+            except (TypeError, ValueError):
+                bid, quote_age = None, None
+        exit_reason = evaluate_exit(active_trade, bid, quote_age)
+        if exit_reason:
+            close_trade(int(active_trade["id"]), bid, exit_reason)
+            trade_just_closed = True
+            active_trade = None
+            top_signal.update({
+                "signal": "NO TRADE", "side": None,
+                "reason": f"Previous virtual trade closed: {exit_reason.replace('_', ' ')} at bid ₹{bid:.2f}. A new setup can be evaluated on the next dashboard refresh.",
+            })
+        else:
+            top_signal.update({
+                "signal": "ACTIVE TRADE", "side": active_trade["side"],
+                "strike": float(active_trade["strike"]),
+                "instrument_key": active_trade["instrument_key"],
+                "entry": float(active_trade["entry_price"]),
+                "stop": float(active_trade["stop_price"]),
+                "target1": float(active_trade["target1"]),
+                "target2": float(active_trade["target2"]),
+                "target3": float(active_trade["target3"]),
+                "reason": "ACTIVE TRADE LOCK: no new signal is allowed until Target 1 or Stop-Loss is verified by a fresh option bid quote. Missing/stale data keeps the trade locked.",
+            })
+            if bid is not None:
+                top_signal["premium"] = bid
+            top_signal["checks"].append(
+                f"Active trade #{active_trade['id']} · quote age={quote_age if quote_age is not None else 'unavailable'}s"
+            )
+    elif not trade_just_closed and top_signal.get("signal", "").startswith("RESEARCH BUY"):
+        opened = open_trade(top_signal)
+        if opened is not None:
+            active_trade = opened
+            top_signal["signal"] = "ACTIVE TRADE"
+            top_signal["reason"] = (
+                "VIRTUAL/PAPER TRADE LOCKED at the model's suggested ask price. "
+                "No broker order was placed. The lock remains until Target 1 or Stop-Loss "
+                "is verified from a fresh option bid quote."
+            )
     with signal_panel:
         st.divider()
         st.header("ORION-920 · TRADE DECISION")
         st.caption("EARLY ALERT → ENTRY CONFIRMED → NO TRADE · Research only · Manual execution · No orders are placed")
 
         # 1) Direction / status
-        if top_signal["signal"] != "NO TRADE":
+        if top_signal["signal"] == "ACTIVE TRADE":
+            st.info("ACTIVE TRADE LOCK · " + ("CALL (CE)" if top_signal.get("side") == "CE" else "PUT (PE)") + " · New signals paused until exit")
+            st.write(top_signal["reason"])
+        elif top_signal["signal"] != "NO TRADE":
             st.success("ENTRY SETUP · " + top_signal["signal"] + " — research candidate only")
             st.write(top_signal["reason"])
-        elif momentum_watch.get("active"):
+        elif momentum_watch.get("active") and not trade_just_closed:
             st.warning(f"EARLY ALERT · {momentum_watch['side']} watch")
             st.write(momentum_watch["reason"])
             st.error("ENTRY STATUS · NO TRADE — confirmation or risk gates are not yet passed.")
