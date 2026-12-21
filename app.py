@@ -183,7 +183,11 @@ with t5:
     try:
         with st.spinner("Previous-day news check ho rahi hai..."):
             previous_news=load_previous_day_news(selected_date)
-            result=backtest_30m([],previous_news)
+            try:
+                outcome_candles=load_backtest_day(token,selected_date)
+            except Exception:
+                outcome_candles=[]
+            result=backtest_30m(outcome_candles,previous_news)
         if result.get("available"):
             side=result["side"]
             color="#34d399" if side=="BUY CE" else "#fb7185"
@@ -191,6 +195,13 @@ with t5:
                 f'<div class="panel" style="text-align:center"><div class="muted">30-MINUTE DIRECTION CALL</div><div class="signal" style="font-size:2.8rem;color:{color}">{side}</div></div>',
                 unsafe_allow_html=True
             )
+            if result.get("result"):
+                st.markdown("### Backtest result")
+                st.success("CORRECT" if result["result"] == "CORRECT" else "WRONG")
+                st.metric("Accuracy for selected date", f'{result["accuracy"]:.0f}%')
+                st.caption(f'NIFTY move from 09:15 to 09:45: {result["change_pct"]:+.3f}%')
+            else:
+                st.info("CALL/PUT prediction mil gayi. Is date ka 09:15–09:45 historical price data nahi mila, isliye CORRECT/WRONG result calculate nahi ho saka.")
         else:
             st.warning(result.get("reason","Is date ke liye news-based call available nahi hai."))
     except Exception as exc:
