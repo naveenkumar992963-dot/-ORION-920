@@ -5,6 +5,7 @@ import streamlit as st
 from orion920.upstox import UpstoxClient
 from orion920.news import fetch_news
 from orion920.engine import score_market, choose_option
+from orion920.stream import UpstoxLiveFeed
 
 IST=ZoneInfo("Asia/Kolkata")
 st.set_page_config(page_title="ORION-920 | Signal Desk",page_icon="⚡",layout="wide")
@@ -31,6 +32,10 @@ a.metric("IST CLOCK",now.strftime("%I:%M:%S %p"))
 b.metric("RESEARCH","09:00–09:10")
 c.metric("FIXED SIGNAL","09:16 AM")
 d.metric("ENTRY CUTOFF","09:45 AM")
+
+@st.cache_resource
+def get_live_feed(access_token):
+    return UpstoxLiveFeed(access_token)
 
 token=get_secret("UPSTOX_ACCESS_TOKEN")
 if not token:
@@ -118,7 +123,7 @@ with t3:
         st.dataframe(pd.DataFrame(rows),use_container_width=True,hide_index=True)
     else: st.info("Option chain unavailable.")
 with t4:
-    st.write("Upstox REST quotes: "+("Connected" if spot_quote else "Unavailable"))
+    st.write("Upstox WebSocket: "+("Connected" if feed_state["connected"] else "Disconnected / starting"))\n    st.write("Last WebSocket tick: "+str(feed_state["last_tick_at"] or "Not received yet"))\n    if feed_state["last_error"]: st.error(feed_state["last_error"])\n    st.write("Upstox REST quotes: "+("Connected" if spot_quote else "Unavailable"))
     st.write("Upstox 1m candles: "+("Connected" if candles else "Unavailable"))
     st.write("Option chain: "+("Connected" if chain else "Unavailable"))
     st.write("News RSS: "+("Connected" if news["available"] else "Unavailable"))
