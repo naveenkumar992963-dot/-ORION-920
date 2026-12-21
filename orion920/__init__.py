@@ -1,1 +1,1 @@
-"""ORION-920 signal engine package."""
+"""ORION-920 NIFTY options signal engine."""
