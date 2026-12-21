@@ -59,6 +59,14 @@ class UpstoxLiveFeed:
         with self.lock:
             self.connected=False
 
+    def subscribe(self,instrument_keys,mode="full"):
+        if self.streamer and self.connected and instrument_keys:
+            try:
+                self.streamer.subscribe(instrument_keys,mode)
+            except Exception as exc:
+                with self.lock:
+                    self.last_error=str(exc)
+
     def snapshot(self):
         with self.lock:
             return {"connected":self.connected,"last_tick_at":self.last_tick_at,"last_error":self.last_error,"last_message":self.last_message}
