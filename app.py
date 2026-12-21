@@ -6,7 +6,8 @@ import pandas as pd
 from streamlit_autorefresh import st_autorefresh
 from orion920.upstox import UpstoxClient
 from orion920.news import fetch_news
-from orion920.engine import score_market, choose_option, backtest_30m
+from orion920.engine import score_market, choose_option
+from orion920.backtest import backtest_30m
 from orion920.stream import UpstoxLiveFeed
 
 IST = ZoneInfo("Asia/Kolkata")
