@@ -31,3 +31,13 @@ class UpstoxClient:
 
     def option_chain(self,expiry="current_week"):
         return self._get("/v2/option/chain",{"instrument_key":"NSE_INDEX|Nifty 50","expiry_date":expiry})
+
+
+    def historical_candles(self, date_value, unit="minutes", interval=1, from_date=None):
+        """Fetch Upstox V3 historical candles for a selected date."""
+        key=quote("NSE_INDEX|Nifty 50",safe="")
+        to_date=str(date_value)
+        path=f"/v3/historical-candle/{key}/{unit}/{interval}/{to_date}"
+        if from_date:
+            path += f"/{from_date}"
+        return self._get(path).get("candles",[])
