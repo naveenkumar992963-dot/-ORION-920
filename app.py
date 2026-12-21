@@ -6,7 +6,7 @@ import pandas as pd
 from streamlit_autorefresh import st_autorefresh
 from orion920.upstox import UpstoxClient
 from orion920.news import fetch_news
-from orion920.engine import score_market, choose_option
+from orion920.engine import score_market, choose_option, backtest_30m
 from orion920.stream import UpstoxLiveFeed
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -42,6 +42,24 @@ def load_market(access_token):
 @st.cache_data(ttl=300)
 def load_news():
     return fetch_news()
+
+@st.cache_data(ttl=3600)
+def load_backtest_day(access_token, selected_date):
+    api=UpstoxClient(access_token)
+    day=selected_date.isoformat()
+    from_date=(selected_date-pd.Timedelta(days=10)).date().isoformat()
+    candles=api.historical_candles(day,unit="minutes",interval=1,from_date=day)
+    daily=api.historical_candles(day,unit="days",interval=1,from_date=from_date)
+    prior=[]
+    for candle in daily:
+        try:
+            if str(candle[0])[:10] < day:
+                prior.append(candle)
+        except (IndexError,TypeError):
+            continue
+    previous_close=float(sorted(prior,key=lambda x:str(x[0]))[-1][4]) if prior else None
+    return candles, previous_close
+
 
 now = datetime.now(IST)
 st_autorefresh(interval=10000, key="orion-live-refresh")
@@ -110,7 +128,7 @@ with right:
     st.markdown('<div class="panel"><b>Signal rules</b><br><br>• One fixed decision at 09:16<br>• CE or PE directional bias always shown when valid market data exists<br>• Contract selected only when liquidity/spread filters pass<br>• No SL/target displayed<br>• No new entry after 09:45<br>• Manual execution only</div>', unsafe_allow_html=True)
 
 st.markdown("### Morning intelligence")
-t1,t2,t3,t4 = st.tabs(["Market data","News analysis","Option chain","System health"])
+t1,t2,t3,t4,t5 = st.tabs(["Market data","News analysis","Option chain","System health","Backtesting"])
 with t1:
     q = spot_quote
     o = q.get("ohlc") or {}
@@ -156,3 +174,35 @@ with t4:
     st.write("Timezone: IST | Research 09:00–09:10 | Decision 09:16 | Entry cutoff 09:45")
 
 st.caption("The first-pass directional score is a heuristic, not a trained or backtested 30-minute prediction model. No orders are placed. A signal without a displayed SL/target still requires independent risk control.")
+
+with t5:
+    st.markdown("### Historical 30-minute prediction replay")
+    st.caption("Select a past trading date. The model forms its CE/PE prediction at 09:16 IST using only data available up to that point, then checks the NIFTY move through 09:46 IST.")
+    selected_date=st.date_input("Select historical date",value=now.date()-pd.Timedelta(days=1),min_value=now.date()-pd.Timedelta(days=29),max_value=now.date(),key="orion-backtest-date")
+    if st.button("Run 30-minute backtest",key="run-orion-backtest",type="primary"):
+        try:
+            hist_candles,prev_close=load_backtest_day(token,selected_date)
+            result=backtest_30m(hist_candles,prev_close)
+            st.session_state["orion_backtest_result"]={"date":selected_date.isoformat(),"result":result}
+        except Exception as exc:
+            st.session_state["orion_backtest_result"]={"date":selected_date.isoformat(),"result":{"available":False,"reason":str(exc)}}
+    saved_test=st.session_state.get("orion_backtest_result")
+    if saved_test:
+        st.caption("Tested date: "+saved_test["date"])
+        result=saved_test["result"]
+        if result.get("available"):
+            p,q,r,s=st.columns(4)
+            p.metric("Prediction",result["side"])
+            q.metric("Confidence",result["confidence"])
+            r.metric("30-min move",f'{result["change_pct"]:+.3f}%')
+            s.metric("Selected-day accuracy",f'{result["accuracy"]:.0f}%')
+            st.write(f'Entry reference: NIFTY {result["entry_price"]} at {result["signal_time"]} IST')
+            st.write(f'Outcome reference: NIFTY {result["exit_price"]} at {result["exit_time"]} IST')
+            if result["result"]=="CORRECT":
+                st.success("Prediction CORRECT")
+            else:
+                st.error("Prediction WRONG")
+            st.caption(result["reason"])
+        else:
+            st.warning(result.get("reason","Historical data unavailable."))
+    st.info("Data limitation: Upstox V3 1-minute historical candles are available only for a limited recent window (about one month). This is NIFTY spot-direction accuracy, not option-premium P&L or CE/PE contract backtesting. A single selected date gives a 0% or 100% result; test many dates before judging model accuracy.")
