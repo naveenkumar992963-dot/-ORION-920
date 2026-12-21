@@ -171,10 +171,15 @@ with t4:
 st.caption("The first-pass directional score is a heuristic, not a trained or backtested 30-minute prediction model. No orders are placed. A signal without a displayed SL/target still requires independent risk control.")
 
 with t5:
-    st.markdown("### Historical 30-minute prediction replay")
-    st.caption("Select a trading date. Prediction uses archived news from the previous calendar day only; selected-day NIFTY prices are used afterward only to check the 09:15–09:45 result.")
-    selected_date=st.date_input("Select historical date",value=(now.date()-timedelta(days=1) if (now.date()-timedelta(days=1)).weekday()<5 else now.date()-timedelta(days=3)),min_value=now.date()-timedelta(days=29),max_value=now.date()-timedelta(days=1),key="orion-backtest-date")
-    if st.button("Run 30-minute backtest",key="run-orion-backtest",type="primary"):
+    st.markdown("### Backtesting")
+    selected_date=st.date_input(
+        "Date select karo",
+        value=(now.date()-timedelta(days=1) if (now.date()-timedelta(days=1)).weekday()<5 else now.date()-timedelta(days=3)),
+        min_value=now.date()-timedelta(days=29),
+        max_value=now.date()-timedelta(days=1),
+        key="orion-backtest-date"
+    )
+    if st.button("Prediction dekho",key="run-orion-backtest",type="primary"):
         try:
             previous_news=load_previous_day_news(selected_date)
             hist_candles=load_backtest_day(token,selected_date)
@@ -183,29 +188,15 @@ with t5:
         except Exception as exc:
             st.session_state["orion_backtest_result"]={"date":selected_date.isoformat(),"result":{"available":False,"reason":str(exc)}}
     saved_test=st.session_state.get("orion_backtest_result")
-    if saved_test:
-        st.caption("Tested date: "+saved_test["date"])
+    if saved_test and saved_test.get("date")==selected_date.isoformat():
         result=saved_test["result"]
         if result.get("available"):
-            p,q,r,s=st.columns(4)
-            p.metric("Prediction",result["side"])
-            q.metric("Direction",result["direction"])
-            r.metric("30-min move",f'{result["change_pct"]:+.3f}%')
-            s.metric("Selected-day accuracy",f'{result["accuracy"]:.0f}%')
-            st.write(f'Previous-day news: {result["news_date"]} | Articles: {result["news_count"]} | Positive hits: {result["positive_hits"]} | Negative hits: {result["negative_hits"]}')
-            st.write(f'Entry reference: NIFTY {result["entry_price"]} at {result["signal_time"]} IST')
-            st.write(f'Outcome reference: NIFTY {result["exit_price"]} at {result["exit_time"]} IST')
-            if result["result"]=="CORRECT":
-                st.success("Prediction CORRECT")
-            else:
-                st.error("Prediction WRONG")
-            st.caption(result["reason"])
-            with st.expander("Previous-day news headlines used for prediction"):
-                for item in result["news_items"]:
-                    st.markdown(f'**{item["title"]}**')
-                    st.caption(item["source"] + " · " + item["published"])
-                    if item["url"]:
-                        st.markdown(f'[Open source article]({item["url"]})')
+            side=result["side"]
+            color="#34d399" if side=="BUY CE" else "#fb7185"
+            st.markdown(
+                f'<div class="panel" style="text-align:center"><div class="muted">PREVIOUS DAY NEWS BASED PREDICTION</div><div class="signal" style="font-size:2.8rem;color:{color}">{side}</div></div>',
+                unsafe_allow_html=True
+            )
+            st.success("CORRECT" if result["result"]=="CORRECT" else "WRONG")
         else:
-            st.warning(result.get("reason","Historical data unavailable."))
-    st.info("Prediction input: previous calendar day's archived news headlines only. Selected-day NIFTY 5-minute prices are used only to measure the actual 09:15–09:45 move. One date gives 0% or 100%; run multiple dates for meaningful accuracy. Headlines are a limited proxy, not full article analysis.")
+            st.warning(result.get("reason","Prediction unavailable"))
