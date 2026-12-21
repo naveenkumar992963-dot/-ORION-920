@@ -1,5 +1,5 @@
 import os
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 import streamlit as st
 import pandas as pd
@@ -47,7 +47,7 @@ def load_news():
 def load_backtest_day(access_token, selected_date):
     api=UpstoxClient(access_token)
     day=selected_date.isoformat()
-    from_date=(selected_date-pd.Timedelta(days=10)).date().isoformat()
+    from_date=(selected_date-timedelta(days=10)).isoformat()
     candles=api.historical_candles(day,unit="minutes",interval=1,from_date=day)
     daily=api.historical_candles(day,unit="days",interval=1,from_date=from_date)
     prior=[]
@@ -178,7 +178,7 @@ st.caption("The first-pass directional score is a heuristic, not a trained or ba
 with t5:
     st.markdown("### Historical 30-minute prediction replay")
     st.caption("Select a past trading date. The model forms its CE/PE prediction at 09:16 IST using only data available up to that point, then checks the NIFTY move through 09:46 IST.")
-    selected_date=st.date_input("Select historical date",value=now.date()-pd.Timedelta(days=1),min_value=now.date()-pd.Timedelta(days=29),max_value=now.date(),key="orion-backtest-date")
+    selected_date=st.date_input("Select historical date",value=now.date()-timedelta(days=1),min_value=now.date()-timedelta(days=29),max_value=now.date()-timedelta(days=1),key="orion-backtest-date")
     if st.button("Run 30-minute backtest",key="run-orion-backtest",type="primary"):
         try:
             hist_candles,prev_close=load_backtest_day(token,selected_date)
