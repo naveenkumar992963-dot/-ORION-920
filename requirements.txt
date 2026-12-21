@@ -4,3 +4,4 @@ numpy>=2.0,<3
 requests>=2.32,<3
 feedparser>=6.0,<7
 python-dotenv>=1.0,<2
+upstox-python-sdk>=2.23.0
