@@ -41,7 +41,7 @@ def load_market(access_token):
     quotes=api.quotes(["NSE_INDEX|Nifty 50","NSE_INDEX|India VIX"])
     return quotes.get("NSE_INDEX:Nifty 50") or {}, api.candles(1), api.option_chain("current_week")
 
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=60)
 def load_news():
     return fetch_news()
 
@@ -136,11 +136,20 @@ with t1:
         st.error(market_error)
 with t2:
     st.metric("Headline sentiment", news["sentiment"])
-    x,y = st.columns(2)
+    x,y,z = st.columns(3)
     x.metric("Positive keyword hits", news["positive_hits"])
     y.metric("Negative keyword hits", news["negative_hits"])
-    for item in news["items"][:12]:
-        st.markdown(f"**{item['title']}**")
+    z.metric("News sources / topics", news.get("sources_checked", 0))
+    st.markdown("#### Latest FII/FPI and DII cash-market activity")
+    flows=(news.get("fii_dii") or {})
+    if flows.get("available"):
+        st.dataframe(pd.DataFrame(flows["items"]), use_container_width=True, hide_index=True)
+        st.caption("Latest published NSE figures; values are shown as supplied by NSE.")
+    else:
+        st.warning("NSE FII/DII figures could not be fetched right now.")
+    st.markdown("#### NIFTY-impacting headlines")
+    for item in news["items"]:
+        st.markdown(f"**[{item.get('category','Market news')}] {item['title']}**")
         st.caption(f"{item['source']} · {item['published']}")
         if item["link"]:
             st.markdown(f"[Open article]({item['link']})")
