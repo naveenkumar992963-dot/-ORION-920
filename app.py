@@ -72,7 +72,7 @@ try:
 except Exception as exc:
     market_error = str(exc)
 
-signal = {"side":"NO TRADE", "score":0, "reason":"Market data is not ready."}
+signal = {"side":"SIGNAL PENDING", "score":0, "reason":"Waiting for the fixed decision time."}
 selected = None
 clock = now.time()
 day_key = now.date().isoformat()
@@ -88,7 +88,7 @@ elif clock > time(9,45):
 elif market_error:
     signal["reason"] = market_error
 elif not news["available"]:
-    signal["reason"] = "News feeds unavailable; NO TRADE until news context is available."
+    signal["reason"] = "News feed unavailable; directional calculation will use price data only."
 else:
     signal = score_market(spot_quote, candles, news["score"])
     if signal["side"] != "NO TRADE":
@@ -109,7 +109,7 @@ with left:
         st.success(f"Best contract: NIFTY {selected['strike']} {selected['type']} | Expiry {selected['expiry']}")
         st.write(f"Premium ₹{selected['ltp']:.2f} · Delta {selected['delta']} · Spread {selected['spread_pct']}% · Volume {selected['volume']:,} · OI {selected['oi']:,}")
 with right:
-    st.markdown('<div class="panel"><b>Signal rules</b><br><br>• One fixed decision at 09:16<br>• Best CE / PE strike by delta, spread and liquidity<br>• No SL/target displayed<br>• No new entry after 09:45<br>• Manual execution only</div>', unsafe_allow_html=True)
+    st.markdown('<div class="panel"><b>Signal rules</b><br><br>• One fixed decision at 09:16<br>• CE or PE directional bias always shown when valid market data exists<br>• Contract selected only when liquidity/spread filters pass<br>• No SL/target displayed<br>• No new entry after 09:45<br>• Manual execution only</div>', unsafe_allow_html=True)
 
 st.markdown("### Morning intelligence")
 t1,t2,t3,t4 = st.tabs(["Market data","News analysis","Option chain","System health"])
