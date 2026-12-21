@@ -1,21 +1,19 @@
-from datetime import datetime, time
-from zoneinfo import ZoneInfo
+from datetime import time
 
-IST=ZoneInfo("Asia/Kolkata")
 RESEARCH_START=time(9,0)
 SIGNAL_TIME=time(9,16)
 ENTRY_CUTOFF=time(9,45)
 
 def score_market(quote, candles_1m, news_score=0):
-    """Transparent rule-based first-pass score; not a trained predictive model."""
+    """Directional bias is always CE or PE when valid market inputs exist."""
     if not quote or len(candles_1m)<1:
-        return {"side":"NO TRADE","score":0,"reason":"Missing live NIFTY quote or opening 1-minute candle."}
+        return {"side":"SIGNAL UNAVAILABLE","score":0,"confidence":"Unavailable","reason":"Live NIFTY quote or opening 1-minute candle is missing; do not trade on fabricated data."}
     ohlc=quote.get("ohlc") or {}
     ltp=float(quote.get("last_price") or 0)
     day_open=float(ohlc.get("open") or 0)
     prev_close=float(quote.get("prev_close_price") or ohlc.get("close") or 0)
     if not all((ltp,day_open,prev_close)):
-        return {"side":"NO TRADE","score":0,"reason":"NIFTY quote is missing LTP, open or previous close."}
+        return {"side":"SIGNAL UNAVAILABLE","score":0,"confidence":"Unavailable","reason":"NIFTY quote is missing LTP, open or previous close."}
     gap=(day_open-prev_close)/prev_close*100
     move=(ltp-day_open)/day_open*100
     first=candles_1m[-1]
@@ -26,12 +24,15 @@ def score_market(quote, candles_1m, news_score=0):
     score += 1 if move>0.08 else -1 if move< -0.08 else 0
     score += 1 if candle_move>0.04 else -1 if candle_move< -0.04 else 0
     score += max(-0.5,min(0.5,float(news_score)*0.15))
-    if score>=2: side="BUY CE"
-    elif score<=-2: side="BUY PE"
-    else: side="NO TRADE"
+    # In a neutral score, choose the side from the combined price-direction evidence.
+    directional_tiebreak = move*0.50 + gap*0.25 + candle_move*0.25
+    if score>0: side="BUY CE"
+    elif score<0: side="BUY PE"
+    else: side="BUY CE" if directional_tiebreak>=0 else "BUY PE"
+    confidence="Strong" if abs(score)>=2.5 else "Moderate" if abs(score)>=1.5 else "Weak"
     details=f"Gap {gap:+.2f}% • Open se move {move:+.2f}% • Latest 1m {candle_move:+.2f}% • News context {news_score:+d}"
-    reason="Rule-based opening-session confluence. " + details
-    return {"side":side,"score":round(score,2),"gap_pct":round(gap,3),"move_pct":round(move,3),"candle_pct":round(candle_move,3),"reason":reason}
+    reason=f"Directional bias generated ({confidence} confidence). " + details
+    return {"side":side,"score":round(score,2),"confidence":confidence,"gap_pct":round(gap,3),"move_pct":round(move,3),"candle_pct":round(candle_move,3),"reason":reason}
 
 def choose_option(chain_rows,side):
     option_side="call_options" if side=="BUY CE" else "put_options" if side=="BUY PE" else None
