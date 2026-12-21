@@ -179,10 +179,13 @@ with t5:
         max_value=now.date()-timedelta(days=1),
         key="orion-backtest-date"
     )
-    if st.button("Prediction dekho",key="run-orion-backtest",type="primary"):
+    if st.button("CE / PE Prediction",key="run-orion-backtest",type="primary"):
         try:
             previous_news=load_previous_day_news(selected_date)
-            hist_candles=load_backtest_day(token,selected_date)
+            try:
+                hist_candles=load_backtest_day(token,selected_date)
+            except Exception:
+                hist_candles=[]
             result=backtest_30m(hist_candles,previous_news)
             st.session_state["orion_backtest_result"]={"date":selected_date.isoformat(),"result":result}
         except Exception as exc:
@@ -197,6 +200,9 @@ with t5:
                 f'<div class="panel" style="text-align:center"><div class="muted">PREVIOUS DAY NEWS BASED PREDICTION</div><div class="signal" style="font-size:2.8rem;color:{color}">{side}</div></div>',
                 unsafe_allow_html=True
             )
-            st.success("CORRECT" if result["result"]=="CORRECT" else "WRONG")
+            if result.get("result"):
+                st.success(result["result"])
+            else:
+                st.caption("Signal previous-day news se bana; outcome price data unavailable.")
         else:
             st.warning(result.get("reason","Prediction unavailable"))
