@@ -1,4 +1,4 @@
-"""Date-specific previous-calendar-day market news from GDELT."""
+"""Previous trading day's market news from GDELT (weekday fallback; exchange holidays need calendar data)."""
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 import requests
@@ -8,9 +8,18 @@ QUERY = '("NIFTY" OR "Nifty 50" OR "Sensex" OR "Indian stock market" OR "RBI" OR
 POS = ("rate cut", "cuts rates", "eases", "inflation cools", "inflation falls", "growth rises", "strong earnings", "beats estimates", "inflows", "record high", "upgrade", "bullish", "positive outlook", "stimulus", "dovish")
 NEG = ("rate hike", "raises rates", "inflation rises", "war", "attack", "sanction", "crisis", "selloff", "sell-off", "outflows", "fii selling", "downgrade", "bearish", "recession", "default", "weak earnings", "hawkish", "tariff")
 
+
+def previous_weekday(selected_date):
+    """Return the previous Monday-Friday date (does not yet account for NSE holidays)."""
+    day = selected_date - timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day
+
+
 def fetch_previous_day_news(selected_date):
     ist = ZoneInfo("Asia/Kolkata")
-    prev = selected_date - timedelta(days=1)
+    prev = previous_weekday(selected_date)
     start = datetime.combine(prev, time.min, tzinfo=ist).astimezone(timezone.utc)
     end = start + timedelta(days=1)
     params = {
@@ -19,7 +28,7 @@ def fetch_previous_day_news(selected_date):
         "startdatetime": start.strftime("%Y%m%d%H%M%S"),
         "enddatetime": end.strftime("%Y%m%d%H%M%S"),
     }
-    response = requests.get(URL, params=params, timeout=25)
+    response = requests.get(URL, params=params, timeout=12)
     response.raise_for_status()
     data = response.json()
     articles = data.get("articles", []) if isinstance(data, dict) else []
