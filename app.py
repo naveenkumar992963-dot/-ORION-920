@@ -179,30 +179,19 @@ with t5:
         max_value=now.date()-timedelta(days=1),
         key="orion-backtest-date"
     )
-    if st.button("CE / PE Prediction",key="run-orion-backtest",type="primary"):
-        try:
+    st.caption("Selected date ke liye previous-day news based call:")
+    try:
+        with st.spinner("Previous-day news check ho rahi hai..."):
             previous_news=load_previous_day_news(selected_date)
-            try:
-                hist_candles=load_backtest_day(token,selected_date)
-            except Exception:
-                hist_candles=[]
-            result=backtest_30m(hist_candles,previous_news)
-            st.session_state["orion_backtest_result"]={"date":selected_date.isoformat(),"result":result}
-        except Exception as exc:
-            st.session_state["orion_backtest_result"]={"date":selected_date.isoformat(),"result":{"available":False,"reason":str(exc)}}
-    saved_test=st.session_state.get("orion_backtest_result")
-    if saved_test and saved_test.get("date")==selected_date.isoformat():
-        result=saved_test["result"]
+            result=backtest_30m([],previous_news)
         if result.get("available"):
             side=result["side"]
             color="#34d399" if side=="BUY CE" else "#fb7185"
             st.markdown(
-                f'<div class="panel" style="text-align:center"><div class="muted">PREVIOUS DAY NEWS BASED PREDICTION</div><div class="signal" style="font-size:2.8rem;color:{color}">{side}</div></div>',
+                f'<div class="panel" style="text-align:center"><div class="muted">30-MINUTE DIRECTION CALL</div><div class="signal" style="font-size:2.8rem;color:{color}">{side}</div></div>',
                 unsafe_allow_html=True
             )
-            if result.get("result"):
-                st.success(result["result"])
-            else:
-                st.caption("Signal previous-day news se bana; outcome price data unavailable.")
         else:
-            st.warning(result.get("reason","Prediction unavailable"))
+            st.warning(result.get("reason","Is date ke liye news-based call available nahi hai."))
+    except Exception as exc:
+        st.error(f"News fetch error: {exc}")
