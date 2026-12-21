@@ -49,7 +49,7 @@ def load_backtest_day(access_token, selected_date):
     api=UpstoxClient(access_token)
     day=selected_date.isoformat()
     from_date=(selected_date-timedelta(days=10)).isoformat()
-    candles=api.historical_candles(day,unit="minutes",interval=1,from_date=day)
+    candles=api.historical_candles(day,unit="minutes",interval=5,from_date=day)
     daily=api.historical_candles(day,unit="days",interval=1,from_date=from_date)
     prior=[]
     for candle in daily:
@@ -178,8 +178,8 @@ st.caption("The first-pass directional score is a heuristic, not a trained or ba
 
 with t5:
     st.markdown("### Historical 30-minute prediction replay")
-    st.caption("Select a past trading date. The model forms its CE/PE prediction at 09:16 IST using only data available up to that point, then checks the NIFTY move through 09:46 IST.")
-    selected_date=st.date_input("Select historical date",value=now.date()-timedelta(days=1),min_value=now.date()-timedelta(days=29),max_value=now.date()-timedelta(days=1),key="orion-backtest-date")
+    st.caption("Select a past trading date. The model forms its CE/PE prediction at 09:15 IST using completed 5-minute data, then checks the overall NIFTY direction at 09:45 IST. No 1-minute candle-by-candle analysis.")
+    selected_date=st.date_input("Select historical date",value=(now.date()-timedelta(days=1) if (now.date()-timedelta(days=1)).weekday()<5 else now.date()-timedelta(days=3)),min_value=now.date()-timedelta(days=29),max_value=now.date()-timedelta(days=1),key="orion-backtest-date")
     if st.button("Run 30-minute backtest",key="run-orion-backtest",type="primary"):
         try:
             hist_candles,prev_close=load_backtest_day(token,selected_date)
@@ -194,7 +194,7 @@ with t5:
         if result.get("available"):
             p,q,r,s=st.columns(4)
             p.metric("Prediction",result["side"])
-            q.metric("Confidence",result["confidence"])
+            q.metric("Direction",result["direction"])
             r.metric("30-min move",f'{result["change_pct"]:+.3f}%')
             s.metric("Selected-day accuracy",f'{result["accuracy"]:.0f}%')
             st.write(f'Entry reference: NIFTY {result["entry_price"]} at {result["signal_time"]} IST')
@@ -206,4 +206,4 @@ with t5:
             st.caption(result["reason"])
         else:
             st.warning(result.get("reason","Historical data unavailable."))
-    st.info("Data limitation: Upstox V3 1-minute historical candles are available only for a limited recent window (about one month). This is NIFTY spot-direction accuracy, not option-premium P&L or CE/PE contract backtesting. A single selected date gives a 0% or 100% result; test many dates before judging model accuracy.")
+    st.info("This checks one overall 30-minute NIFTY direction (09:15–09:45) using 5-minute candles. It measures spot direction, not option-premium P&L. One date gives 0% or 100%; use many trading dates to estimate accuracy.")
