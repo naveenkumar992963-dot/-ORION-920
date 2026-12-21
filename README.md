@@ -2,19 +2,33 @@
 
 Colorful Streamlit dashboard for a single early-session NIFTY options decision.
 
+## Data integrations
+- Upstox V3 full-market quote for NIFTY 50 and India VIX.
+- Upstox V3 intraday 1-minute NIFTY candles.
+- Upstox V2 current-week NIFTY option chain, including market depth fields and Greeks.
+- RSS headline collection from Economic Times Markets, Mint Markets and RBI updates.
+
 ## Daily workflow
-- 09:00–09:10 IST: collect global cues, previous-session structure, pre-market data, futures/options-chain metrics and market-moving news.
-- 09:10–09:15 IST: form a 30-minute directional view and rank liquid CE/PE contracts.
-- 09:16 IST: publish BUY CE, BUY PE or NO TRADE with selected strike and expiry.
-- No fresh entries after 09:45 IST. Manual execution only; no automatic order placement.
+- 09:00–09:10 IST: collect market context and market-moving headlines.
+- 09:10–09:15 IST: assess opening context and wait for the scheduled decision.
+- 09:16 IST: evaluate the available NIFTY quote, opening candle and news context; if directional agreement is weak, return NO TRADE.
+- Select a CE/PE contract only when delta, bid-ask spread, volume and OI filters pass.
+- No fresh entries after 09:45 IST. Manual execution only; no order placement.
 
-## Current status
-The dashboard and safe signal-timing gate are implemented. Live Upstox integration, option-chain retrieval, a reliable news provider, model validation and strike ranking still need credentials and integration. Until these are implemented and tested, the app intentionally displays NO TRADE rather than inventing prices, news, probabilities or contracts.
+## Configure secrets
+In Streamlit Community Cloud, open app settings → Secrets and add:
 
-## Run
+```toml
+UPSTOX_ACCESS_TOKEN = "your_current_access_token"
+```
+
+For local use, set the environment variable `UPSTOX_ACCESS_TOKEN`. Never commit tokens to GitHub or share them in chat. Upstox OAuth access tokens may need to be renewed; see the official authentication documentation.
+
+## Run locally
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Never commit API tokens. Forecast confidence must be calibrated on out-of-sample historical data before use. A signal without a displayed stop-loss/target still requires independent risk control.
+## Important limitations
+The first-pass directional score is a transparent heuristic, not a trained, calibrated or backtested 30-minute forecasting model. RSS keyword sentiment is a coarse filter, not semantic financial-news analysis. The app deliberately fails closed when required data are unavailable. Paper trade and validate the model before considering live use.
