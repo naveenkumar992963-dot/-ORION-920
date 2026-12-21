@@ -61,7 +61,6 @@ if not token:
 feed = get_live_feed(token)
 feed.start()
 feed_state = feed.snapshot()
-↻ Refresh live market + news", type="primary", use_container_width=True)
 if st.button("↻ Refresh live market + news", type="primary", use_container_width=True):
     st.cache_data.clear()
 
