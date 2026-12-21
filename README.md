@@ -2,27 +2,30 @@
 
 Colorful Streamlit dashboard for a single early-session NIFTY options decision.
 
-## Data integrations
-- Upstox V3 full-market quote for NIFTY 50 and India VIX.
+## Connected code modules
+- Upstox V3 REST full-market quotes for NIFTY 50 and India VIX.
 - Upstox V3 intraday 1-minute NIFTY candles.
-- Upstox V2 current-week NIFTY option chain, including market depth fields and Greeks.
+- Upstox V2 current-week NIFTY option chain, including bid/ask, volume, OI and Greeks.
+- Upstox V3 WebSocket streamer for live NIFTY 50 / India VIX ticks, with automatic reconnect.
 - RSS headline collection from Economic Times Markets, Mint Markets and RBI updates.
+- Dashboard refreshes every 10 seconds; market REST data is cached briefly and headlines are cached for five minutes.
+- One daily signal is locked in Streamlit session state after the 09:16 decision is evaluated.
 
 ## Daily workflow
-- 09:00–09:10 IST: collect market context and market-moving headlines.
-- 09:10–09:15 IST: assess opening context and wait for the scheduled decision.
-- 09:16 IST: evaluate the available NIFTY quote, opening candle and news context; if directional agreement is weak, return NO TRADE.
+- 09:00–09:10 IST: collect available overnight context and market-moving headlines.
+- 09:10–09:15 IST: assess available pre-open/market context and prepare the decision.
+- 09:16 IST: evaluate NIFTY quote, opening 1-minute candle and headline context; weak agreement returns NO TRADE.
 - Select a CE/PE contract only when delta, bid-ask spread, volume and OI filters pass.
 - No fresh entries after 09:45 IST. Manual execution only; no order placement.
 
-## Configure secrets
-In Streamlit Community Cloud, open app settings → Secrets and add:
+## Configure Upstox
+In Streamlit Community Cloud, open App settings → Secrets and add:
 
 ```toml
 UPSTOX_ACCESS_TOKEN = "your_current_access_token"
 ```
 
-For local use, set the environment variable `UPSTOX_ACCESS_TOKEN`. Never commit tokens to GitHub or share them in chat. Upstox OAuth access tokens may need to be renewed; see the official authentication documentation.
+For local use, set the environment variable `UPSTOX_ACCESS_TOKEN`. Never commit tokens to GitHub or share them in chat. Upstox uses OAuth 2.0; access tokens may need renewal. See the official [authentication guide](https://upstox.com/developer/api-documentation/authentication/).
 
 ## Run locally
 ```bash
@@ -31,4 +34,4 @@ streamlit run app.py
 ```
 
 ## Important limitations
-The first-pass directional score is a transparent heuristic, not a trained, calibrated or backtested 30-minute forecasting model. RSS keyword sentiment is a coarse filter, not semantic financial-news analysis. The app deliberately fails closed when required data are unavailable. Paper trade and validate the model before considering live use.
+The first-pass directional score is a transparent heuristic, not a trained, calibrated or backtested 30-minute forecasting model. RSS keyword sentiment is a coarse headline filter, not semantic financial-news analysis. The current decision uses the live quote, opening candle and headline context; it does not yet ingest a complete global-market/GIFT Nifty pre-market dataset or run a validated predictive model. The app deliberately fails closed when required data are unavailable. Keep the dashboard running around 09:16; paper trade and validate the model before considering live use.
