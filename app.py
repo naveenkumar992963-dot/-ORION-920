@@ -3,6 +3,7 @@ from datetime import datetime, time
 from zoneinfo import ZoneInfo
 import streamlit as st
 import pandas as pd
+from streamlit_autorefresh import st_autorefresh
 from orion920.upstox import UpstoxClient
 from orion920.news import fetch_news
 from orion920.engine import score_market, choose_option
@@ -32,7 +33,18 @@ def get_secret(name):
 def get_live_feed(access_token):
     return UpstoxLiveFeed(access_token)
 
+@st.cache_data(ttl=15)
+def load_market(access_token):
+    api=UpstoxClient(access_token)
+    quotes=api.quotes(["NSE_INDEX|Nifty 50","NSE_INDEX|India VIX"])
+    return quotes.get("NSE_INDEX:Nifty 50") or {}, api.candles(1), api.option_chain("current_week")
+
+@st.cache_data(ttl=300)
+def load_news():
+    return fetch_news()
+
 now = datetime.now(IST)
+st_autorefresh(interval=10000, key="orion-live-refresh")
 st.markdown('<div class="hero"><h1>⚡ ORION-920 SIGNAL DESK</h1><p>NIFTY 50 • OPTIONS • Morning intelligence • Manual execution</p></div>', unsafe_allow_html=True)
 a,b,c,d = st.columns(4)
 a.metric("IST CLOCK", now.strftime("%I:%M:%S %p"))
@@ -49,31 +61,33 @@ if not token:
 feed = get_live_feed(token)
 feed.start()
 feed_state = feed.snapshot()
-st.button("↻ Refresh live market + news", type="primary", use_container_width=True)
+↻ Refresh live market + news", type="primary", use_container_width=True)
+if st.button("↻ Refresh live market + news", type="primary", use_container_width=True):
+    st.cache_data.clear()
 
-news = fetch_news()
+news = load_news()
 spot_quote, candles, chain = {}, [], []
 market_error = None
 try:
-    client = UpstoxClient(token)
-    quotes = client.quotes(["NSE_INDEX|Nifty 50", "NSE_INDEX|India VIX"])
-    spot_quote = quotes.get("NSE_INDEX:Nifty 50") or {}
-    candles = client.candles(1)
-    chain = client.option_chain("current_week")
+    spot_quote, candles, chain = load_market(token)
 except Exception as exc:
     market_error = str(exc)
 
 signal = {"side":"NO TRADE", "score":0, "reason":"Market data is not ready."}
 selected = None
 clock = now.time()
-if market_error:
-    signal["reason"] = market_error
+day_key = now.date().isoformat()
+saved = st.session_state.get("orion_daily_signal")
+if saved and saved.get("date") == day_key:
+    signal, selected = saved["signal"], saved["selected"]
 elif clock < time(9,0):
     signal["reason"] = "Research window opens at 09:00 AM IST."
 elif clock < time(9,16):
     signal["reason"] = "Morning research in progress. Fixed signal is locked until 09:16 AM."
 elif clock > time(9,45):
     signal["reason"] = "Fresh-entry window closed for today."
+elif market_error:
+    signal["reason"] = market_error
 elif not news["available"]:
     signal["reason"] = "News feeds unavailable; NO TRADE until news context is available."
 else:
@@ -84,6 +98,7 @@ else:
             signal = {"side":"NO TRADE", "score":signal.get("score",0), "reason":"Directional setup found, but no option passed delta, spread and liquidity filters."}
         else:
             feed.subscribe([selected["instrument_key"]], "full")
+    st.session_state["orion_daily_signal"] = {"date":day_key,"signal":signal,"selected":selected}
 
 st.markdown("### Today's decision")
 left,right = st.columns([1.2,1])
