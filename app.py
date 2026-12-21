@@ -8,6 +8,7 @@ from orion920.upstox import UpstoxClient
 from orion920.news import fetch_news
 from orion920.engine import score_market, choose_option
 from orion920.backtest import backtest_30m
+from orion920.historical_news import fetch_previous_day_news
 from orion920.stream import UpstoxLiveFeed
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -48,18 +49,11 @@ def load_news():
 def load_backtest_day(access_token, selected_date):
     api=UpstoxClient(access_token)
     day=selected_date.isoformat()
-    from_date=(selected_date-timedelta(days=10)).isoformat()
-    candles=api.historical_candles(day,unit="minutes",interval=5,from_date=day)
-    daily=api.historical_candles(day,unit="days",interval=1,from_date=from_date)
-    prior=[]
-    for candle in daily:
-        try:
-            if str(candle[0])[:10] < day:
-                prior.append(candle)
-        except (IndexError,TypeError):
-            continue
-    previous_close=float(sorted(prior,key=lambda x:str(x[0]))[-1][4]) if prior else None
-    return candles, previous_close
+    return api.historical_candles(day,unit="minutes",interval=5,from_date=day)
+
+@st.cache_data(ttl=3600)
+def load_previous_day_news(selected_date):
+    return fetch_previous_day_news(selected_date)
 
 
 now = datetime.now(IST)
@@ -178,12 +172,13 @@ st.caption("The first-pass directional score is a heuristic, not a trained or ba
 
 with t5:
     st.markdown("### Historical 30-minute prediction replay")
-    st.caption("Select a past trading date. The model forms its CE/PE prediction at 09:15 IST using completed 5-minute data, then checks the overall NIFTY direction at 09:45 IST. No 1-minute candle-by-candle analysis.")
+    st.caption("Select a trading date. Prediction uses archived news from the previous calendar day only; selected-day NIFTY prices are used afterward only to check the 09:15–09:45 result.")
     selected_date=st.date_input("Select historical date",value=(now.date()-timedelta(days=1) if (now.date()-timedelta(days=1)).weekday()<5 else now.date()-timedelta(days=3)),min_value=now.date()-timedelta(days=29),max_value=now.date()-timedelta(days=1),key="orion-backtest-date")
     if st.button("Run 30-minute backtest",key="run-orion-backtest",type="primary"):
         try:
-            hist_candles,prev_close=load_backtest_day(token,selected_date)
-            result=backtest_30m(hist_candles,prev_close)
+            previous_news=load_previous_day_news(selected_date)
+            hist_candles=load_backtest_day(token,selected_date)
+            result=backtest_30m(hist_candles,previous_news)
             st.session_state["orion_backtest_result"]={"date":selected_date.isoformat(),"result":result}
         except Exception as exc:
             st.session_state["orion_backtest_result"]={"date":selected_date.isoformat(),"result":{"available":False,"reason":str(exc)}}
@@ -197,6 +192,7 @@ with t5:
             q.metric("Direction",result["direction"])
             r.metric("30-min move",f'{result["change_pct"]:+.3f}%')
             s.metric("Selected-day accuracy",f'{result["accuracy"]:.0f}%')
+            st.write(f'Previous-day news: {result["news_date"]} | Articles: {result["news_count"]} | Positive hits: {result["positive_hits"]} | Negative hits: {result["negative_hits"]}')
             st.write(f'Entry reference: NIFTY {result["entry_price"]} at {result["signal_time"]} IST')
             st.write(f'Outcome reference: NIFTY {result["exit_price"]} at {result["exit_time"]} IST')
             if result["result"]=="CORRECT":
@@ -204,6 +200,12 @@ with t5:
             else:
                 st.error("Prediction WRONG")
             st.caption(result["reason"])
+            with st.expander("Previous-day news headlines used for prediction"):
+                for item in result["news_items"]:
+                    st.markdown(f'**{item["title"]}**')
+                    st.caption(item["source"] + " · " + item["published"])
+                    if item["url"]:
+                        st.markdown(f'[Open source article]({item["url"]})')
         else:
             st.warning(result.get("reason","Historical data unavailable."))
-    st.info("This checks one overall 30-minute NIFTY direction (09:15–09:45) using 5-minute candles. It measures spot direction, not option-premium P&L. One date gives 0% or 100%; use many trading dates to estimate accuracy.")
+    st.info("Prediction input: previous calendar day's archived news headlines only. Selected-day NIFTY 5-minute prices are used only to measure the actual 09:15–09:45 move. One date gives 0% or 100%; run multiple dates for meaningful accuracy. Headlines are a limited proxy, not full article analysis.")
