@@ -86,17 +86,15 @@ elif clock < time(9,16):
 elif clock > time(9,45):
     signal["reason"] = "Fresh-entry window closed for today."
 elif market_error:
-    signal["reason"] = market_error
-elif not news["available"]:
-    signal["reason"] = "News feed unavailable; directional calculation will use price data only."
+    signal = {"side":"SIGNAL UNAVAILABLE", "score":0, "reason":f"Market data error: {market_error}"}
 else:
-    signal = score_market(spot_quote, candles, news["score"])
-    if signal["side"] != "NO TRADE":
+    signal = score_market(spot_quote, candles, news["score"] if news["available"] else 0)
+    if signal["side"] in ("BUY CE", "BUY PE"):
         selected = choose_option(chain, signal["side"])
-        if not selected:
-            signal = {"side":"NO TRADE", "score":signal.get("score",0), "reason":"Directional setup found, but no option passed delta, spread and liquidity filters."}
-        else:
+        if selected:
             feed.subscribe([selected["instrument_key"]], "full")
+        else:
+            signal["reason"] += " Directional bias is available, but no option contract passed liquidity/spread filters."
     st.session_state["orion_daily_signal"] = {"date":day_key,"signal":signal,"selected":selected}
 
 st.markdown("### Today's decision")
