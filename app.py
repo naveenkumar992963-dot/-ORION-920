@@ -183,10 +183,12 @@ with t5:
     try:
         with st.spinner("Previous-day news check ho rahi hai..."):
             previous_news=load_previous_day_news(selected_date)
+            candle_error = None
             try:
                 outcome_candles=load_backtest_day(token,selected_date)
-            except Exception:
+            except Exception as exc:
                 outcome_candles=[]
+                candle_error=str(exc)
             result=backtest_30m(outcome_candles,previous_news)
         if result.get("available"):
             side=result["side"]
@@ -201,7 +203,11 @@ with t5:
                 st.metric("Accuracy for selected date", f'{result["accuracy"]:.0f}%')
                 st.caption(f'NIFTY move from 09:15 to 09:45: {result["change_pct"]:+.3f}%')
             else:
-                st.info("CALL/PUT prediction mil gayi. Is date ka 09:15–09:45 historical price data nahi mila, isliye CORRECT/WRONG result calculate nahi ho saka.")
+                st.warning("RESULT PENDING — 09:15–09:45 ke historical candles nahi mile, isliye CORRECT/WRONG abhi calculate nahi hua.")
+                if candle_error:
+                    st.caption(f"Historical data error: {candle_error}")
+                else:
+                    st.caption(f"Historical candles received: {len(outcome_candles)}. Upstox response mein required 09:10 aur 09:40 candles missing hain.")
         else:
             st.warning(result.get("reason","Is date ke liye news-based call available nahi hai."))
     except Exception as exc:
