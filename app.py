@@ -2,13 +2,14 @@ import os
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 import streamlit as st
+import pandas as pd
 from orion920.upstox import UpstoxClient
 from orion920.news import fetch_news
 from orion920.engine import score_market, choose_option
 from orion920.stream import UpstoxLiveFeed
 
-IST=ZoneInfo("Asia/Kolkata")
-st.set_page_config(page_title="ORION-920 | Signal Desk",page_icon="⚡",layout="wide")
+IST = ZoneInfo("Asia/Kolkata")
+st.set_page_config(page_title="ORION-920 | Signal Desk", page_icon="⚡", layout="wide")
 st.markdown("""<style>
 .stApp{background:radial-gradient(circle at 10% 0%,#172554,#080d1c 48%,#050914);color:#edf2ff}
 .block-container{padding-top:1.2rem;max-width:1450px}
@@ -16,116 +17,130 @@ st.markdown("""<style>
 .hero{background:linear-gradient(110deg,#172554,#312e81,#0f766e);border:1px solid #40538d;padding:24px;border-radius:22px;margin-bottom:18px}
 .panel{background:#0f172a;border:1px solid #26365f;border-radius:18px;padding:18px}
 .muted{color:#94a3b8;font-size:.88rem}.signal{font-size:2rem;font-weight:850}
-</style>""",unsafe_allow_html=True)
+</style>""", unsafe_allow_html=True)
 
 def get_secret(name):
     try:
-        value=st.secrets.get(name,"")
-        if value: return str(value)
-    except Exception: pass
-    return os.getenv(name,"")
-
-now=datetime.now(IST)
-st.markdown('<div class="hero"><h1>⚡ ORION-920 SIGNAL DESK</h1><p>NIFTY 50 • OPTIONS • Morning intelligence • Manual execution</p></div>',unsafe_allow_html=True)
-a,b,c,d=st.columns(4)
-a.metric("IST CLOCK",now.strftime("%I:%M:%S %p"))
-b.metric("RESEARCH","09:00–09:10")
-c.metric("FIXED SIGNAL","09:16 AM")
-d.metric("ENTRY CUTOFF","09:45 AM")
+        value = st.secrets.get(name, "")
+        if value:
+            return str(value)
+    except Exception:
+        pass
+    return os.getenv(name, "")
 
 @st.cache_resource
 def get_live_feed(access_token):
     return UpstoxLiveFeed(access_token)
 
-token=get_secret("UPSTOX_ACCESS_TOKEN")
+now = datetime.now(IST)
+st.markdown('<div class="hero"><h1>⚡ ORION-920 SIGNAL DESK</h1><p>NIFTY 50 • OPTIONS • Morning intelligence • Manual execution</p></div>', unsafe_allow_html=True)
+a,b,c,d = st.columns(4)
+a.metric("IST CLOCK", now.strftime("%I:%M:%S %p"))
+b.metric("RESEARCH", "09:00–09:10")
+c.metric("FIXED SIGNAL", "09:16 AM")
+d.metric("ENTRY CUTOFF", "09:45 AM")
+
+token = get_secret("UPSTOX_ACCESS_TOKEN")
 if not token:
     st.error("Upstox token not configured. Add UPSTOX_ACCESS_TOKEN in Streamlit Secrets.")
-    st.markdown("Upstox access token daily expiry ho sakta hai; current valid token securely add karein. Token chat ya GitHub par share na karein.")
+    st.info("Streamlit Cloud → App settings → Secrets. Local run: set UPSTOX_ACCESS_TOKEN as an environment variable.")
     st.stop()
 
-if st.button("↻ Refresh live market + news",type="primary",use_container_width=True):
-    st.session_state["orion_refresh"]=datetime.now(IST).isoformat()
+feed = get_live_feed(token)
+feed.start()
+feed_state = feed.snapshot()
+st.button("↻ Refresh live market + news", type="primary", use_container_width=True)
 
-client=None
-market_error=None
-news=fetch_news()
-spot_quote={}
-candles=[]
-chain=[]
+news = fetch_news()
+spot_quote, candles, chain = {}, [], []
+market_error = None
 try:
-    client=UpstoxClient(token)
-    quotes=client.quotes(["NSE_INDEX|Nifty 50","NSE_INDEX|India VIX"])
-    spot_quote=quotes.get("NSE_INDEX:Nifty 50") or {}
-    candles=client.candles(1)
-    chain=client.option_chain("current_week")
+    client = UpstoxClient(token)
+    quotes = client.quotes(["NSE_INDEX|Nifty 50", "NSE_INDEX|India VIX"])
+    spot_quote = quotes.get("NSE_INDEX:Nifty 50") or {}
+    candles = client.candles(1)
+    chain = client.option_chain("current_week")
 except Exception as exc:
-    market_error=str(exc)
+    market_error = str(exc)
 
-signal={"side":"NO TRADE","score":0,"reason":"Market data is not ready."}
-selected=None
-clock=now.time()
+signal = {"side":"NO TRADE", "score":0, "reason":"Market data is not ready."}
+selected = None
+clock = now.time()
 if market_error:
-    signal["reason"]=market_error
-elif clock<time(9,0):
-    signal["reason"]="Research window opens at 09:00 AM IST."
-elif clock<time(9,16):
-    signal["reason"]="Morning research in progress. Fixed signal is locked until 09:16 AM."
-elif clock>time(9,45):
-    signal["reason"]="Fresh-entry window closed for today."
+    signal["reason"] = market_error
+elif clock < time(9,0):
+    signal["reason"] = "Research window opens at 09:00 AM IST."
+elif clock < time(9,16):
+    signal["reason"] = "Morning research in progress. Fixed signal is locked until 09:16 AM."
+elif clock > time(9,45):
+    signal["reason"] = "Fresh-entry window closed for today."
 elif not news["available"]:
-    signal["reason"]="News feeds unavailable; NO TRADE until news context is available."
+    signal["reason"] = "News feeds unavailable; NO TRADE until news context is available."
 else:
-    signal=score_market(spot_quote,candles,news["score"])
-    if signal["side"]!="NO TRADE":
-        selected=choose_option(chain,signal["side"])
+    signal = score_market(spot_quote, candles, news["score"])
+    if signal["side"] != "NO TRADE":
+        selected = choose_option(chain, signal["side"])
         if not selected:
-            signal={"side":"NO TRADE","score":signal.get("score",0),"reason":"Directional setup found, but no option passed delta, spread and liquidity filters."}
+            signal = {"side":"NO TRADE", "score":signal.get("score",0), "reason":"Directional setup found, but no option passed delta, spread and liquidity filters."}
+        else:
+            feed.subscribe([selected["instrument_key"]], "full")
 
 st.markdown("### Today's decision")
-left,right=st.columns([1.2,1])
+left,right = st.columns([1.2,1])
 with left:
-    color="#34d399" if signal["side"]=="BUY CE" else "#fb7185" if signal["side"]=="BUY PE" else "#fbbf24"
-    st.markdown(f'<div class="panel"><div class="muted">ORION DECISION • {now.strftime("%H:%M:%S IST")}</div><div class="signal" style="color:{color}">{signal["side"]}</div></div>',unsafe_allow_html=True)
+    color = "#34d399" if signal["side"] == "BUY CE" else "#fb7185" if signal["side"] == "BUY PE" else "#fbbf24"
+    st.markdown(f'<div class="panel"><div class="muted">ORION DECISION • {now.strftime("%H:%M:%S IST")}</div><div class="signal" style="color:{color}">{signal["side"]}</div></div>', unsafe_allow_html=True)
     st.write(signal["reason"])
     if selected:
         st.success(f"Best contract: NIFTY {selected['strike']} {selected['type']} | Expiry {selected['expiry']}")
         st.write(f"Premium ₹{selected['ltp']:.2f} · Delta {selected['delta']} · Spread {selected['spread_pct']}% · Volume {selected['volume']:,} · OI {selected['oi']:,}")
 with right:
-    st.markdown('<div class="panel"><b>Signal rules</b><br><br>• One fixed decision at 09:16<br>• Best CE / PE strike by delta, spread and liquidity<br>• No SL/target displayed<br>• No new entry after 09:45<br>• Manual execution only</div>',unsafe_allow_html=True)
+    st.markdown('<div class="panel"><b>Signal rules</b><br><br>• One fixed decision at 09:16<br>• Best CE / PE strike by delta, spread and liquidity<br>• No SL/target displayed<br>• No new entry after 09:45<br>• Manual execution only</div>', unsafe_allow_html=True)
 
 st.markdown("### Morning intelligence")
-t1,t2,t3,t4=st.tabs(["Market data","News analysis","Option chain","System health"])
+t1,t2,t3,t4 = st.tabs(["Market data","News analysis","Option chain","System health"])
 with t1:
-    q=spot_quote
-    o=q.get("ohlc") or {}
-    x,y,z=st.columns(3)
-    x.metric("NIFTY LTP",f"{q.get('last_price',0):,.2f}" if q else "Unavailable")
-    y.metric("Day open",f"{o.get('open',0):,.2f}" if o else "Unavailable")
-    z.metric("Previous close",f"{q.get('prev_close_price',0):,.2f}" if q.get("prev_close_price") else "Unavailable")
+    q = spot_quote
+    o = q.get("ohlc") or {}
+    x,y,z = st.columns(3)
+    x.metric("NIFTY LTP", f"{q.get('last_price',0):,.2f}" if q else "Unavailable")
+    y.metric("Day open", f"{o.get('open',0):,.2f}" if o else "Unavailable")
+    z.metric("Previous close", f"{q.get('prev_close_price',0):,.2f}" if q.get("prev_close_price") else "Unavailable")
     st.caption(f"Opening candles received: {len(candles)} (1-minute)")
-    if market_error: st.error(market_error)
+    if market_error:
+        st.error(market_error)
 with t2:
-    st.metric("Headline sentiment",news["sentiment"])
-    x,y=st.columns(2);x.metric("Positive keyword hits",news["positive_hits"]);y.metric("Negative keyword hits",news["negative_hits"])
+    st.metric("Headline sentiment", news["sentiment"])
+    x,y = st.columns(2)
+    x.metric("Positive keyword hits", news["positive_hits"])
+    y.metric("Negative keyword hits", news["negative_hits"])
     for item in news["items"][:12]:
         st.markdown(f"**{item['title']}**")
         st.caption(f"{item['source']} · {item['published']}")
-        if item["link"]: st.markdown(f"[Open article]({item['link']})")
+        if item["link"]:
+            st.markdown(f"[Open article]({item['link']})")
 with t3:
     st.write(f"Option-chain rows: {len(chain)}")
     if chain:
-        import pandas as pd
-        rows=[]
-        for r in chain:
+        rows = []
+        for row in chain:
             for label,key in (("CE","call_options"),("PE","put_options")):
-                opt=r.get(key) or {}; md=opt.get("market_data") or {}; gr=opt.get("option_greeks") or {}
-                rows.append({"Strike":r.get("strike_price"),"Type":label,"LTP":md.get("ltp"),"Volume":md.get("volume"),"OI":md.get("oi"),"Delta":(gr.get("delta") or 0),"IV":gr.get("iv")})
-        st.dataframe(pd.DataFrame(rows),use_container_width=True,hide_index=True)
-    else: st.info("Option chain unavailable.")
+                opt = row.get(key) or {}
+                md = opt.get("market_data") or {}
+                gr = opt.get("option_greeks") or {}
+                rows.append({"Strike":row.get("strike_price"),"Type":label,"LTP":md.get("ltp"),"Volume":md.get("volume"),"OI":md.get("oi"),"Delta":gr.get("delta"),"IV":gr.get("iv")})
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+    else:
+        st.info("Option chain unavailable.")
 with t4:
-    st.write("Upstox WebSocket: "+("Connected" if feed_state["connected"] else "Disconnected / starting"))\n    st.write("Last WebSocket tick: "+str(feed_state["last_tick_at"] or "Not received yet"))\n    if feed_state["last_error"]: st.error(feed_state["last_error"])\n    st.write("Upstox REST quotes: "+("Connected" if spot_quote else "Unavailable"))
-    st.write("Upstox 1m candles: "+("Connected" if candles else "Unavailable"))
-    st.write("Option chain: "+("Connected" if chain else "Unavailable"))
-    st.write("News RSS: "+("Connected" if news["available"] else "Unavailable"))
+    st.write("Upstox WebSocket: " + ("Connected" if feed_state["connected"] else "Disconnected / starting"))
+    st.write("Last WebSocket tick: " + str(feed_state["last_tick_at"] or "Not received yet"))
+    if feed_state["last_error"]:
+        st.error(feed_state["last_error"])
+    st.write("Upstox REST quotes: " + ("Connected" if spot_quote else "Unavailable"))
+    st.write("Upstox 1m candles: " + ("Connected" if candles else "Unavailable"))
+    st.write("Option chain: " + ("Connected" if chain else "Unavailable"))
+    st.write("News RSS: " + ("Connected" if news["available"] else "Unavailable"))
     st.write("Timezone: IST | Research 09:00–09:10 | Decision 09:16 | Entry cutoff 09:45")
-st.caption("This first-pass rule engine is not a trained or backtested predictive model. Validate on historical data and paper trade before relying on it. No orders are placed.")
+
+st.caption("The first-pass directional score is a heuristic, not a trained or backtested 30-minute prediction model. No orders are placed. A signal without a displayed SL/target still requires independent risk control.")
